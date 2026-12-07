@@ -17,6 +17,7 @@ from .camera import CameraError, CameraService
 from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
+from .skills import SkillStore, SkillTeacher
 
 LOGGER = logging.getLogger(__name__)
 
@@ -27,11 +28,20 @@ class Runtime:
     camera: CameraService
     arm: ArmController
     agent: QwenRobotAgent | None = None
+    teacher: SkillTeacher | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
     servo_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_servo_command_s: float = 0.0
     last_smooth_command_s: float = 0.0
+
+
+class SkillName(BaseModel):
+    name: str = Field(min_length=1, max_length=32)
+
+
+class SkillPlay(BaseModel):
+    speed: float = Field(default=0.5, ge=0.1, le=1.0)
 
 
 class ServoCorrection(BaseModel):
@@ -43,6 +53,7 @@ def build_runtime(settings: Settings) -> Runtime:
     camera = CameraService(settings.camera)
     arm = ArmController(settings.robot)
     runtime = Runtime(settings=settings, camera=camera, arm=arm)
+    runtime.teacher = SkillTeacher(arm, SkillStore(settings.robot.skills_file))
 
     try:
         camera.start()
@@ -301,6 +312,48 @@ async def save_pose(request: Request, pose_name: str) -> dict:
     except RobotError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "name": pose_name, "pose": pose}
+
+
+async def _skill_call(func, *args):
+    try:
+        return await asyncio.to_thread(func, *args)
+    except RobotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/skills")
+async def skills(request: Request) -> dict:
+    return runtime_from_request(request).teacher.status()
+
+
+@app.post("/api/skills/teach/start")
+async def teach_start(request: Request) -> dict:
+    """Remove torque and record a hand-guided demonstration."""
+    runtime = runtime_from_request(request)
+    async with runtime.servo_lock:
+        return await _skill_call(runtime.teacher.start)
+
+
+@app.post("/api/skills/teach/stop")
+async def teach_stop(request: Request, body: SkillName) -> dict:
+    runtime = runtime_from_request(request)
+    async with runtime.servo_lock:
+        return await _skill_call(runtime.teacher.stop, body.name)
+
+
+@app.post("/api/skills/teach/cancel")
+async def teach_cancel(request: Request) -> dict:
+    runtime = runtime_from_request(request)
+    async with runtime.servo_lock:
+        return await _skill_call(runtime.teacher.cancel)
+
+
+@app.post("/api/skills/{skill_name}/play")
+async def play_skill(request: Request, skill_name: str, body: SkillPlay | None = None) -> dict:
+    runtime = runtime_from_request(request)
+    speed = body.speed if body is not None else 0.5
+    async with runtime.servo_lock:
+        return await _skill_call(runtime.teacher.play, skill_name, speed)
 
 
 @app.post("/api/history/reset")

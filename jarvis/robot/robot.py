@@ -367,6 +367,8 @@ class ArmController:
         self._stop = threading.Event()
         # True only when the latched stop also removed torque (emergency stop).
         self._torque_off = False
+        # True while a hand-guided demonstration is being recorded (torque off).
+        self._teaching = False
         self._units_per_degree: dict[str, float] | None = None
         self._connected = False
         self._last_error: str | None = None
@@ -405,6 +407,8 @@ class ArmController:
             raise RobotError("机械臂尚未连接。")
         if self._stop.is_set():
             raise RobotError("急停/停止已触发。请确认现场安全后点击恢复再操作。")
+        if self._teaching:
+            raise RobotError("正在示教（已卸力），请先结束示教。")
 
     def units_per_degree(self, joint: str) -> float:
         """Controller units for one real degree of ``joint``."""

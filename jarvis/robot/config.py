@@ -22,6 +22,7 @@ class RobotSettings:
     port: str = "COM3"
     id: str = "so101-follower"
     poses_file: Path = Path("data/poses.json")
+    skills_file: Path = Path("data/skills.json")
     max_relative_target_degrees: float = 12.0
     max_tool_delta_degrees: float = 8.0
     max_turn_motion_degrees: float = 30.0
@@ -112,6 +113,10 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if not poses_file.is_absolute():
         poses_file = config_path.parent / poses_file
     robot.poses_file = poses_file.resolve()
+    skills_file = Path(robot.skills_file)
+    if not skills_file.is_absolute():
+        skills_file = config_path.parent / skills_file
+    robot.skills_file = skills_file.resolve()
 
     return Settings(
         server=server,

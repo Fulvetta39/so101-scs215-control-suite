@@ -8,6 +8,7 @@ backend = "lerobot"
 port = "COM5"
 id = "so101-follower"
 poses_file = "data/poses.robot.json"
+skills_file = "data/skills.robot.json"
 max_relative_target_degrees = 12.0
 max_tool_delta_degrees = 6.0
 max_turn_motion_degrees = 120.0

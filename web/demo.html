@@ -53,7 +53,13 @@
       }
       button.stop { border-color: rgba(255,101,111,.5); color: var(--red); }
       button.resume { border-color: rgba(94,231,166,.5); color: var(--green); }
-      main { height: calc(100vh - 64px); }
+      main { height: calc(100vh - 116px); }
+      .teach { display: flex; gap: 10px; align-items: center; padding: 8px 18px;
+        background: #0d151c; border-bottom: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
+      .teach input, .teach select { background: #101820; color: inherit; border: 1px solid rgba(255,255,255,.2);
+        border-radius: 8px; padding: 7px 10px; font: inherit; }
+      .teach .msg { opacity: .8; font-size: 14px; }
+      .teach.active { background: #2a1d0c; }
       iframe {
         width: 100%;
         height: 100%;
@@ -81,6 +87,16 @@
       <button class="stop" id="estop">急停卸力</button>
       <button class="resume" id="resume" disabled>确认安全并恢复</button>
     </header>
+    <section class="teach" id="teachBar">
+      <strong>动作示教</strong>
+      <button id="teachStart">开始示教（卸力）</button>
+      <input id="skillName" maxlength="32" placeholder="动作名称，例如 挥手" />
+      <button id="teachSave" disabled>保存</button>
+      <button id="teachCancel" disabled>取消</button>
+      <select id="skillList"></select>
+      <button id="skillPlay">慢速回放</button>
+      <span class="msg" id="teachMsg"></span>
+    </section>
     <main>
       <iframe id="vision" src="http://127.0.0.1:8768/" title="人脸和手指跟踪"></iframe>
     </main>
@@ -125,8 +141,56 @@
         else alert("恢复失败，请查看服务状态。");
       });
 
+      const teachMsg = document.querySelector("#teachMsg");
+      async function callSkill(url, body) {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const data = await response.json().catch(() => ({}));
+        teachMsg.textContent = response.ok ? (data.message || "完成") : (data.detail || "操作失败");
+        refreshSkills();
+        refreshStatus();
+        return response.ok;
+      }
+      async function refreshSkills() {
+        try {
+          const state = await (await fetch("/api/skills", { cache: "no-store" })).json();
+          document.querySelector("#teachBar").classList.toggle("active", state.teaching);
+          document.querySelector("#teachStart").disabled = state.teaching;
+          document.querySelector("#teachSave").disabled = !state.teaching;
+          document.querySelector("#teachCancel").disabled = !state.teaching;
+          document.querySelector("#skillPlay").disabled = state.teaching || !state.skills.length;
+          if (state.teaching) teachMsg.textContent = `示教中：已记录 ${state.elapsed_s} 秒，请扶住机械臂`;
+          else if (state.error) teachMsg.textContent = state.error;
+          const list = document.querySelector("#skillList");
+          const chosen = list.value;
+          list.replaceChildren(...state.skills.map((name) => new Option(name, name)));
+          if (state.skills.includes(chosen)) list.value = chosen;
+        } catch {}
+      }
+      document.querySelector("#teachStart").addEventListener("click", () => {
+        if (!window.confirm("开始示教会卸力，机械臂可能下落。请先用手扶住，再确认。")) return;
+        callSkill("/api/skills/teach/start");
+      });
+      document.querySelector("#teachSave").addEventListener("click", () => {
+        const name = document.querySelector("#skillName").value.trim();
+        if (!name) { teachMsg.textContent = "请先输入动作名称"; return; }
+        callSkill("/api/skills/teach/stop", { name });
+      });
+      document.querySelector("#teachCancel").addEventListener("click", () => callSkill("/api/skills/teach/cancel"));
+      document.querySelector("#skillPlay").addEventListener("click", () => {
+        const name = document.querySelector("#skillList").value;
+        if (!name || !window.confirm(`以慢速回放“${name}”？机械臂会先慢慢移动到动作起点。`)) return;
+        teachMsg.textContent = `正在回放“${name}”…`;
+        callSkill(`/api/skills/${encodeURIComponent(name)}/play`, { speed: 0.5 });
+      });
+
       refreshStatus();
+      refreshSkills();
       setInterval(refreshStatus, 2000);
+      setInterval(refreshSkills, 1000);
     </script>
   </body>
 </html>
