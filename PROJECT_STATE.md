@@ -1,10 +1,31 @@
 # 当前项目状态
 
-**更新时间：** 2026-11-27（迁入 GitHub 仓库）  
+**更新时间：** 2026-12-07（迁入 GitHub 仓库）  
 **项目：** JARVIS 方案 B，共同注意社交机器人 + 语音命名示教
 
 **当前精简范围：** 只保留人脸跟踪、手指指向、机械臂平滑伺服和急停恢复。语音 Agent
 与物体命名默认关闭，仅作为后续可选的旧功能保留。
+
+## 2026-12-07 真机恢复（Noct 笔记本）
+
+- COM5（CH343），6 个 SCS215 型号正确，EEPROM 限位与 `calibration/so101-follower.json`
+  一致；腕部相机为索引 1，实际输出 800×480；供电约 4.7–5.0 V（扭矩偏小）。
+- `.venv` / `.venv_perception` 已重建；`pyproject.toml` 的 robot 依赖改为
+  `lerobot[feetech]`（原来缺 `feetech-servo-sdk`，服务无法连接）。
+- 新增 `[camera] rotate`（0/180），在采集源处旋转画面；方向问题一律用它解决，
+  不要改 `--vertical-sign`。当前腕部滚转转到 +100 端后画面已正，`rotate = 0`。
+- 新工作姿态 `face_home`（抬起、相机约在人脸高度）已存入 `data/poses.robot.json`；
+  该姿态下肩关节靠在下限位，关扭矩时实测不会倒，但仍需手扶。
+- 指向诊断工具 `tools/pointing_diagnostics.py`（只输出聚合计数）。60 s 实测：
+  食指长度阈值 0.80 拒掉 68% 的有手帧；放宽到 0.60 后，有手帧判为指向从 32% 升到 81%。
+- 修复：舵机 SDK 的串口 `is_using` 标志卡住后所有指令报 “Port is in use”；
+  `jarvis/robot/robot.py` 的 `with_port_recovery` 清标志并重试一次。
+- 真机复测（`face_home` 姿态，Smooth 模式）：人脸跟随与指向转向方向正确，Noct 确认“没什么问题”。
+- 测试：44 项通过。
+
+**当前精简范围：** 只保留人脸跟踪、手指指向、机械臂平滑伺服和急停恢复。语音 Agent
+与物体命名默认关闭，仅作为后续可选的旧功能保留。
+
 
 ## 已完成
 

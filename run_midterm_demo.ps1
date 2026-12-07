@@ -1,7 +1,11 @@
 param(
     [switch]$Lan,
     [switch]$HighSensitivity,
-    [switch]$Smooth
+    [switch]$Smooth,
+    # Image-down -> wrist_flex direction. Keep 1 when the image is upright;
+    # an upside-down camera is fixed with [camera] rotate = 180 instead.
+    [ValidateSet(-1, 1)]
+    [int]$VerticalSign = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -109,6 +113,7 @@ Write-Host "Sensitivity: $ModeLabel. Motion and joint limits remain enabled." -F
     --web-host $WebHost `
     --demo-title $DemoTitle `
     --face-confidence $FaceConfidence `
+    --vertical-sign $VerticalSign `
     --hand-confidence $HandConfidence `
     --servo-execute `
     --servo-endpoint $ServoEndpoint `

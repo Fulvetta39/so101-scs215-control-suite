@@ -17,6 +17,15 @@ class CameraError(RuntimeError):
     """Raised when no usable wrist-camera frame can be acquired."""
 
 
+def rotate_frame(frame, rotate: int):
+    """Rotate a BGR frame by 0 or 180 degrees (camera mounted upside down)."""
+    if rotate == 0:
+        return frame
+    if rotate == 180:
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    raise CameraError(f"camera.rotate 只支持 0 或 180，当前为 {rotate}")
+
+
 def _font(size: int) -> ImageFont.ImageFont:
     candidates = (
         Path("C:/Windows/Fonts/msyh.ttc"),
@@ -208,6 +217,7 @@ class CameraService:
             if self._capture is not None:
                 ok, frame = self._capture.read()
                 if ok and frame is not None:
+                    frame = rotate_frame(frame, self.settings.rotate)
                     ok, encoded = cv2.imencode(
                         ".jpg",
                         frame,

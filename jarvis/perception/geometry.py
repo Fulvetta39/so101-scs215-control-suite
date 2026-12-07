@@ -87,6 +87,82 @@ def is_plausible_face(
     return True
 
 
+# Index MCP-to-tip length relative to palm size. 0.80 rejected 68% of real
+# pointing frames on the wrist camera (2026-12-07, foreshortened fingers),
+# so it is relaxed; straightness and folded-finger gates still apply.
+MIN_INDEX_EXTENSION = 0.60
+
+
+def _first_failed_gate(
+    *,
+    score: float,
+    pointing_threshold: float,
+    index_straight: float,
+    index_ext: float,
+    folded_count: int,
+    middle_straight: float,
+    direction: tuple[float, float],
+) -> str | None:
+    """Name of the first pointing gate that fails, or None when all pass."""
+    if index_straight < 0.78:
+        return "index_not_straight"
+    if index_ext < MIN_INDEX_EXTENSION:
+        return "index_too_short"
+    if folded_count < 1:
+        return "no_finger_folded"
+    if middle_straight >= 0.90:
+        return "middle_extended"
+    if direction == (0.0, 0.0):
+        return "no_direction"
+    if score < pointing_threshold:
+        return "low_score"
+    return None
+
+
+def pointing_rejection_reason(
+    landmarks: Sequence[UvPoint],
+    *,
+    pointing_threshold: float = 0.55,
+) -> str | None:
+    """Why a hand is not counted as pointing (for aggregate diagnostics only)."""
+    if len(landmarks) < 21:
+        return "incomplete_hand"
+    palm_scale = max(
+        1e-6,
+        _distance(landmarks[WRIST], landmarks[MIDDLE_MCP]),
+        _distance(landmarks[WRIST], landmarks[INDEX_MCP]),
+    )
+
+    def straightness(mcp: int, tip: int) -> float:
+        path = sum(_distance(landmarks[i], landmarks[i + 1]) for i in range(mcp, tip))
+        return _distance(landmarks[mcp], landmarks[tip]) / max(path, 1e-9)
+
+    index_ext = _distance(landmarks[INDEX_MCP], landmarks[INDEX_TIP]) / palm_scale
+    index_straight = straightness(INDEX_MCP, INDEX_TIP)
+    others = (
+        straightness(MIDDLE_MCP, MIDDLE_TIP),
+        straightness(RING_MCP, RING_TIP),
+        straightness(PINKY_MCP, PINKY_TIP),
+    )
+    folded_count = sum(value < 0.86 for value in others)
+    direction = _unit(
+        landmarks[INDEX_TIP].x - landmarks[INDEX_MCP].x,
+        landmarks[INDEX_TIP].y - landmarks[INDEX_MCP].y,
+    )
+    index_score = min(1.0, max(0.0, (index_straight - 0.68) / 0.27))
+    extension_score = min(1.0, max(0.0, (index_ext - 0.55) / 0.55))
+    score = 0.45 * index_score + 0.25 * extension_score + 0.30 * folded_count / 3.0
+    return _first_failed_gate(
+        score=score,
+        pointing_threshold=pointing_threshold,
+        index_straight=index_straight,
+        index_ext=index_ext,
+        folded_count=folded_count,
+        middle_straight=others[0],
+        direction=direction,
+    )
+
+
 def pointing_geometry(
     landmarks: Sequence[UvPoint],
     *,
@@ -134,14 +210,16 @@ def pointing_geometry(
     extension_score = min(1.0, max(0.0, (index_ext - 0.55) / 0.55))
     fold_score = folded_count / 3.0
     score = 0.45 * index_score + 0.25 * extension_score + 0.30 * fold_score
-    is_pointing = (
-        score >= pointing_threshold
-        and index_straight >= 0.78
-        and index_ext >= 0.80
-        and folded_count >= 1
-        and other_straight[0] < 0.90
-        and direction != (0.0, 0.0)
+    rejection = _first_failed_gate(
+        score=score,
+        pointing_threshold=pointing_threshold,
+        index_straight=index_straight,
+        index_ext=index_ext,
+        folded_count=folded_count,
+        middle_straight=other_straight[0],
+        direction=direction,
     )
+    is_pointing = rejection is None
     tip = (landmarks[INDEX_TIP].x, landmarks[INDEX_TIP].y)
     ray = None
     if is_pointing:

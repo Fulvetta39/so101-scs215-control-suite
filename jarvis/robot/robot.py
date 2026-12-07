@@ -26,6 +26,27 @@ class RobotError(RuntimeError):
     """Raised when an arm command cannot be completed safely."""
 
 
+def with_port_recovery(robot, action):
+    """Run a bus action, clearing a stuck SDK "port busy" flag once.
+
+    The Feetech SDK sets ``port_handler.is_using`` for each transaction and can
+    leave it set if a transaction is interrupted, after which every call fails
+    with "Port is in use" (seen on the real arm 2026-12-07). All bus access in
+    this module is serialized by one lock, so the flag cannot belong to a live
+    transaction when this runs.
+    """
+    try:
+        return action()
+    except ConnectionError as exc:
+        if "Port is in use" not in str(exc):
+            raise
+        LOGGER.warning("Clearing stuck serial busy flag and retrying once: %s", exc)
+        port = robot.bus.port_handler
+        port.clearPort()
+        port.is_using = False
+        return action()
+
+
 class ArmBackend(Protocol):
     def connect(self) -> None: ...
     def disconnect(self) -> None: ...
@@ -179,7 +200,7 @@ class LeRobotArm:
     def get_positions(self) -> dict[str, float]:
         with self._lock:
             robot = self._require_robot()
-            observation = robot.get_observation()
+            observation = with_port_recovery(robot, robot.get_observation)
         return {
             joint: float(observation[f"{joint}.pos"])
             for joint in JOINTS
@@ -194,7 +215,7 @@ class LeRobotArm:
             action[f"{joint}.pos"] = float(value)
         with self._lock:
             robot = self._require_robot()
-            sent = robot.send_action(action)
+            sent = with_port_recovery(robot, lambda: robot.send_action(action))
         return {
             key.removesuffix(".pos"): float(value)
             for key, value in sent.items()
@@ -211,12 +232,12 @@ class LeRobotArm:
             raise RobotError("平滑伺服包含未知关节。")
         with self._lock:
             robot = self._require_robot()
-            robot.bus.sync_write("Goal_Position", clean)
+            with_port_recovery(robot, lambda: robot.bus.sync_write("Goal_Position", clean))
 
     def hold(self) -> None:
         with self._lock:
             robot = self._require_robot()
-            robot.bus.disable_torque()
+            with_port_recovery(robot, robot.bus.disable_torque)
 
     def freeze(self) -> None:
         """Stop in place with torque kept on: goal := present position."""
@@ -231,7 +252,7 @@ class LeRobotArm:
     def resume(self) -> None:
         with self._lock:
             robot = self._require_robot()
-            self._hold_and_enable(robot)
+            with_port_recovery(robot, lambda: self._hold_and_enable(robot))
 
     def units_per_degree(self) -> dict[str, float] | None:
         """Per-joint LeRobot normalized units per real degree.

@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 robot = [
-  "lerobot @ git+https://github.com/JyiDeng/lerobot_EAI_SCS215.git@bd2ee0bd961904090873d208fe79dc0ab3a4f863",
+  "lerobot[feetech] @ git+https://github.com/JyiDeng/lerobot_EAI_SCS215.git@bd2ee0bd961904090873d208fe79dc0ab3a4f863",
 ]
 test = [
   "httpx>=0.28,<1.0",

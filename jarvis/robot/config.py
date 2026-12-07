@@ -51,6 +51,8 @@ class CameraSettings:
     fps: int = 15
     jpeg_quality: int = 82
     fallback_to_demo: bool = True
+    # Rotate frames at the source (0 or 180) for a camera mounted upside down.
+    rotate: int = 0
 
 
 @dataclass(slots=True)
