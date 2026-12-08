@@ -46,7 +46,7 @@ api_key_env = "SO101_TEST_MISSING_KEY"
 
         demo = client.get("/demo")
         assert demo.status_code == 200
-        assert "JARVIS Face" in demo.text
+        assert "<title>JARVIS</title>" in demo.text and "急停卸力" in demo.text
         assert "语音 Agent" not in demo.text
 
         chat = client.post("/api/chat", data={"text": "看看桌上有什么"})

@@ -378,6 +378,8 @@ updateStatus();
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(encoded)))
         self.send_header("Cache-Control", "no-store")
+        # Read-only status for the unified /demo page on the local robot service.
+        self.send_header("Access-Control-Allow-Origin", "http://127.0.0.1:8000")
         self.end_headers()
         self.wfile.write(encoded)
 

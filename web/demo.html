@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>JARVIS Face and Pointing</title>
+    <title>JARVIS</title>
     <script>
       if (window.location.protocol === "file:") {
         window.location.replace("http://127.0.0.1:8000/demo");
@@ -12,136 +12,242 @@
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0b1015;
-        --panel: #131c24;
-        --line: #2a3945;
-        --text: #edf4f8;
-        --muted: #9cafbc;
-        --green: #5ee7a6;
-        --red: #ff656f;
+        --bg: #0e1113;
+        --surface: #161a1d;
+        --raised: #1d2226;
+        --line: #272d32;
+        --text: #eceff1;
+        --muted: #8a949c;
+        --ok: #6fd3a0;
+        --warn: #f0b85a;
+        --stop: #ef5f5f;
+        --radius: 14px;
       }
       * { box-sizing: border-box; }
       body {
         margin: 0;
-        height: 100vh;
-        overflow: hidden;
+        min-height: 100vh;
         background: var(--bg);
         color: var(--text);
-        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+        font: 15px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
       }
-      header {
-        height: 64px;
-        display: flex;
-        align-items: center;
-        gap: 18px;
-        padding: 0 18px;
-        border-bottom: 1px solid var(--line);
-        background: var(--panel);
+      .app {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 320px;
+        gap: 20px;
+        max-width: 1440px;
+        margin: 0 auto;
+        padding: 20px;
+        min-height: 100vh;
       }
-      h1 { margin: 0; font-size: 19px; white-space: nowrap; }
-      .status { display: flex; gap: 16px; color: var(--muted); font-size: 13px; }
-      .status strong { color: var(--text); }
-      .spacer { flex: 1; }
-      button {
+      /* Camera */
+      .stage { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+      .brand { display: flex; align-items: baseline; gap: 12px; }
+      .brand h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: .02em; }
+      .brand span { color: var(--muted); font-size: 13px; }
+      .view {
+        position: relative;
+        flex: 1;
+        min-height: 360px;
+        border-radius: var(--radius);
+        overflow: hidden;
+        background: #000;
         border: 1px solid var(--line);
-        border-radius: 9px;
-        padding: 9px 14px;
-        background: #1a2630;
-        color: var(--text);
+      }
+      .view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+      .chips { position: absolute; left: 14px; bottom: 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+      .chip {
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: rgba(14, 17, 19, .72);
+        backdrop-filter: blur(6px);
+        color: var(--muted);
+        font-size: 13px;
+        border: 1px solid rgba(255, 255, 255, .08);
+      }
+      .chip.on { color: var(--ok); border-color: rgba(111, 211, 160, .35); }
+      .hint { color: var(--muted); font-size: 13px; margin: 0; }
+      /* Side panel */
+      aside { display: flex; flex-direction: column; gap: 16px; }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 16px;
+      }
+      .card h2 { margin: 0 0 12px; font-size: 13px; font-weight: 600; color: var(--muted); }
+      .rows { display: grid; gap: 8px; margin: 0; }
+      .rows div { display: flex; justify-content: space-between; }
+      .rows dt { color: var(--muted); }
+      .rows dd { margin: 0; display: flex; align-items: center; gap: 8px; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+      .dot.ok { background: var(--ok); }
+      .dot.warn { background: var(--warn); }
+      .dot.bad { background: var(--stop); }
+      button, input, select {
         font: inherit;
-        cursor: pointer;
+        color: inherit;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--raised);
+        padding: 9px 12px;
       }
-      button.stop { border-color: rgba(255,101,111,.5); color: var(--red); }
-      button.resume { border-color: rgba(94,231,166,.5); color: var(--green); }
-      main { height: calc(100vh - 116px); }
-      .teach { display: flex; gap: 10px; align-items: center; padding: 8px 18px;
-        background: #0d151c; border-bottom: 1px solid rgba(255,255,255,.08); flex-wrap: wrap; }
-      .teach input, .teach select { background: #101820; color: inherit; border: 1px solid rgba(255,255,255,.2);
-        border-radius: 8px; padding: 7px 10px; font: inherit; }
-      .teach .msg { opacity: .8; font-size: 14px; }
-      .teach.active { background: #2a1d0c; }
-      iframe {
+      button { cursor: pointer; transition: background .15s, border-color .15s; }
+      button:hover:not(:disabled) { border-color: #3a434a; background: #232a2f; }
+      button:disabled { opacity: .4; cursor: default; }
+      .stop-btn {
         width: 100%;
-        height: 100%;
+        padding: 14px;
         border: 0;
-        background: #101820;
+        background: var(--stop);
+        color: #fff;
+        font-weight: 600;
+        font-size: 16px;
       }
-      @media (max-width: 760px) {
-        header { height: auto; flex-wrap: wrap; padding: 12px; }
-        .status { order: 3; width: 100%; flex-wrap: wrap; }
-        main { height: calc(100vh - 140px); }
+      .stop-btn:hover:not(:disabled) { background: #f27171; }
+      .row { display: flex; gap: 8px; margin-top: 8px; }
+      .row > * { flex: 1; }
+      .ghost-danger { color: var(--stop); }
+      .skills { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+      .skill { padding: 7px 12px; border-radius: 999px; }
+      .skill.sel { border-color: var(--ok); color: var(--ok); }
+      .empty { color: var(--muted); font-size: 13px; }
+      details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 4px; }
+      details[open] summary { margin-bottom: 8px; }
+      .msg { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
+      .teaching { border-color: var(--warn); }
+      @media (max-width: 900px) {
+        .app { grid-template-columns: 1fr; }
+        .view { min-height: 56vw; }
       }
     </style>
   </head>
   <body>
-    <header>
-      <h1>JARVIS Face &amp; Pointing</h1>
-      <div class="status">
-        <span>机械臂 <strong id="robot">--</strong></span>
-        <span>相机 <strong id="camera">--</strong></span>
-        <span>急停 <strong id="safety">--</strong></span>
-      </div>
-      <div class="spacer"></div>
-      <button id="reload">刷新画面</button>
-      <button class="stop" id="stop">停止并保持</button>
-      <button class="stop" id="estop">急停卸力</button>
-      <button class="resume" id="resume" disabled>确认安全并恢复</button>
-    </header>
-    <section class="teach" id="teachBar">
-      <strong>动作示教</strong>
-      <button id="teachStart">开始示教（卸力）</button>
-      <input id="skillName" maxlength="32" placeholder="动作名称，例如 挥手" />
-      <button id="teachSave" disabled>保存</button>
-      <button id="teachCancel" disabled>取消</button>
-      <select id="skillList"></select>
-      <button id="skillPlay">慢速回放</button>
-      <span class="msg" id="teachMsg"></span>
-    </section>
-    <main>
-      <iframe id="vision" src="http://127.0.0.1:8768/" title="人脸和手指跟踪"></iframe>
-    </main>
+    <div class="app">
+      <section class="stage">
+        <div class="brand">
+          <h1>JARVIS</h1>
+          <span>看向它，它会看你；用食指指一个方向，它会跟着看过去。</span>
+        </div>
+        <div class="view">
+          <img id="video" alt="机械臂摄像头画面" />
+          <div class="chips">
+            <span class="chip" id="chipFace">人脸</span>
+            <span class="chip" id="chipHand">手</span>
+            <span class="chip" id="chipPoint">指向</span>
+          </div>
+        </div>
+        <p class="hint" id="hint">画面来自腕部摄像头。</p>
+      </section>
+
+      <aside>
+        <div class="card">
+          <button class="stop-btn" id="stop">停止</button>
+          <div class="row">
+            <button id="resume" disabled>恢复</button>
+            <button class="ghost-danger" id="estop">急停卸力</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>状态</h2>
+          <dl class="rows">
+            <div><dt>机械臂</dt><dd><span class="dot" id="robotDot"></span><span id="robot">--</span></dd></div>
+            <div><dt>摄像头</dt><dd><span class="dot" id="cameraDot"></span><span id="camera">--</span></dd></div>
+            <div><dt>动作</dt><dd><span class="dot" id="safetyDot"></span><span id="safety">--</span></dd></div>
+          </dl>
+        </div>
+
+        <div class="card" id="skillCard">
+          <h2>学会的动作</h2>
+          <div class="skills" id="skillList"></div>
+          <button id="skillPlay" style="width:100%">播放</button>
+          <details id="teachBox">
+            <summary>手把手教一个新动作</summary>
+            <input id="skillName" maxlength="32" placeholder="动作名称，例如 挥手" style="width:100%" />
+            <div class="row">
+              <button id="teachStart">开始（卸力）</button>
+              <button id="teachSave" disabled>保存</button>
+              <button id="teachCancel" disabled>取消</button>
+            </div>
+          </details>
+          <p class="msg" id="teachMsg"></p>
+        </div>
+      </aside>
+    </div>
+
     <script>
-      const visionFrame = document.querySelector("#vision");
-      document.querySelector("#reload").addEventListener("click", () => {
-        visionFrame.src = visionFrame.src;
-      });
+      const $ = (id) => document.getElementById(id);
+      const VISION = "http://127.0.0.1:8768";
+
+      // Video: the vision service's annotated stream; fall back to raw frames.
+      const video = $("video");
+      let polling = null;
+      function useRawFrames() {
+        if (polling) return;
+        $("hint").textContent = "跟踪服务未运行，显示原始画面。";
+        const tick = () => { video.src = `/api/frame?t=${Date.now()}`; };
+        video.onerror = null;
+        tick();
+        polling = setInterval(tick, 200);
+      }
+      video.onerror = useRawFrames;
+      video.src = `${VISION}/stream`;
+
+      function setState(dot, label, text, level) {
+        $(label).textContent = text;
+        $(dot).className = `dot ${level}`;
+      }
 
       async function refreshStatus() {
         try {
-          const response = await fetch("/api/status", { cache: "no-store" });
-          const state = await response.json();
+          const state = await (await fetch("/api/status", { cache: "no-store" })).json();
           const robot = state.robot || {};
-          document.querySelector("#robot").textContent = robot.connected ? "CONNECTED" : "OFFLINE";
-          document.querySelector("#camera").textContent = state.camera?.error ? "ERROR" : "READY";
-          document.querySelector("#safety").textContent = !robot.stopped
-            ? "ENABLED"
-            : robot.torque_off ? "TORQUE OFF" : "HOLDING";
-          document.querySelector("#resume").disabled = !robot.stopped;
+          setState("robotDot", "robot", robot.connected ? "已连接" : "未连接", robot.connected ? "ok" : "bad");
+          setState("cameraDot", "camera", state.camera?.error ? "异常" : "正常", state.camera?.error ? "bad" : "ok");
+          if (!robot.stopped) setState("safetyDot", "safety", "可以动", "ok");
+          else if (robot.torque_off) setState("safetyDot", "safety", "已卸力", "bad");
+          else setState("safetyDot", "safety", "已停止，保持中", "warn");
+          $("resume").disabled = !robot.stopped;
         } catch {
-          document.querySelector("#robot").textContent = "SERVICE OFFLINE";
-          document.querySelector("#camera").textContent = "--";
-          document.querySelector("#safety").textContent = "--";
+          setState("robotDot", "robot", "服务未运行", "bad");
+          setState("cameraDot", "camera", "--", "");
+          setState("safetyDot", "safety", "--", "");
+        }
+      }
+
+      async function refreshVision() {
+        try {
+          const state = await (await fetch(`${VISION}/api/latest`, { cache: "no-store" })).json();
+          $("chipFace").classList.toggle("on", state.face_count > 0);
+          $("chipHand").classList.toggle("on", state.hand_count > 0);
+          $("chipPoint").classList.toggle("on", !!state.pointing);
+        } catch {
+          for (const id of ["chipFace", "chipHand", "chipPoint"]) $(id).classList.remove("on");
         }
       }
 
       // Stop must act on the first click: no confirmation dialog.
-      document.querySelector("#stop").addEventListener("click", async () => {
+      $("stop").addEventListener("click", async () => {
         const response = await fetch("/api/stop", { method: "POST" });
         if (response.ok) refreshStatus();
       });
-      document.querySelector("#estop").addEventListener("click", async () => {
+      $("estop").addEventListener("click", async () => {
         if (!window.confirm("卸力后大臂会下落。确认急停卸力？")) return;
         const response = await fetch("/api/estop", { method: "POST" });
         if (response.ok) refreshStatus();
       });
-      document.querySelector("#resume").addEventListener("click", async () => {
+      $("resume").addEventListener("click", async () => {
         if (!window.confirm("请确认机械臂周围清空、急停可触达。是否恢复？")) return;
         const response = await fetch("/api/resume", { method: "POST" });
         if (response.ok) refreshStatus();
         else alert("恢复失败，请查看服务状态。");
       });
 
-      const teachMsg = document.querySelector("#teachMsg");
+      // Skills
+      const teachMsg = $("teachMsg");
+      let selected = "";
+      let skills = [];
       async function callSkill(url, body) {
         const response = await fetch(url, {
           method: "POST",
@@ -154,43 +260,63 @@
         refreshStatus();
         return response.ok;
       }
+      function renderSkills() {
+        const list = $("skillList");
+        if (!skills.length) {
+          list.innerHTML = '<span class="empty">还没有学会动作</span>';
+          return;
+        }
+        if (!skills.includes(selected)) selected = skills[0];
+        list.replaceChildren(...skills.map((name) => {
+          const chip = document.createElement("button");
+          chip.className = `skill${name === selected ? " sel" : ""}`;
+          chip.textContent = name;
+          chip.addEventListener("click", () => { selected = name; renderSkills(); });
+          return chip;
+        }));
+      }
       async function refreshSkills() {
         try {
           const state = await (await fetch("/api/skills", { cache: "no-store" })).json();
-          document.querySelector("#teachBar").classList.toggle("active", state.teaching);
-          document.querySelector("#teachStart").disabled = state.teaching;
-          document.querySelector("#teachSave").disabled = !state.teaching;
-          document.querySelector("#teachCancel").disabled = !state.teaching;
-          document.querySelector("#skillPlay").disabled = state.teaching || !state.skills.length;
-          if (state.teaching) teachMsg.textContent = `示教中：已记录 ${state.elapsed_s} 秒，请扶住机械臂`;
-          else if (state.error) teachMsg.textContent = state.error;
-          const list = document.querySelector("#skillList");
-          const chosen = list.value;
-          list.replaceChildren(...state.skills.map((name) => new Option(name, name)));
-          if (state.skills.includes(chosen)) list.value = chosen;
+          $("skillCard").classList.toggle("teaching", state.teaching);
+          $("teachStart").disabled = state.teaching;
+          $("teachSave").disabled = !state.teaching;
+          $("teachCancel").disabled = !state.teaching;
+          $("skillPlay").disabled = state.teaching || !state.skills.length;
+          if (state.teaching) {
+            $("teachBox").open = true;
+            teachMsg.textContent = `示教中：已记录 ${state.elapsed_s} 秒，请扶住机械臂`;
+          } else if (state.error) teachMsg.textContent = state.error;
+          if (state.skills.join("\n") !== skills.join("\n")) {
+            skills = state.skills;
+            renderSkills();
+          }
         } catch {}
       }
-      document.querySelector("#teachStart").addEventListener("click", () => {
+      $("teachStart").addEventListener("click", () => {
         if (!window.confirm("开始示教会卸力，机械臂可能下落。请先用手扶住，再确认。")) return;
         callSkill("/api/skills/teach/start");
       });
-      document.querySelector("#teachSave").addEventListener("click", () => {
-        const name = document.querySelector("#skillName").value.trim();
+      $("teachSave").addEventListener("click", () => {
+        const name = $("skillName").value.trim();
         if (!name) { teachMsg.textContent = "请先输入动作名称"; return; }
         callSkill("/api/skills/teach/stop", { name });
       });
-      document.querySelector("#teachCancel").addEventListener("click", () => callSkill("/api/skills/teach/cancel"));
-      document.querySelector("#skillPlay").addEventListener("click", () => {
-        const name = document.querySelector("#skillList").value;
-        if (!name || !window.confirm(`以慢速回放“${name}”？机械臂会先慢慢移动到动作起点。`)) return;
-        teachMsg.textContent = `正在回放“${name}”…`;
-        callSkill(`/api/skills/${encodeURIComponent(name)}/play`, { speed: 0.5 });
+      $("teachCancel").addEventListener("click", () => callSkill("/api/skills/teach/cancel"));
+      $("skillPlay").addEventListener("click", () => {
+        const name = selected;
+        if (!name || !window.confirm(`播放“${name}”？机械臂会先慢慢移动到动作起点。`)) return;
+        teachMsg.textContent = `正在播放“${name}”…`;
+        callSkill(`/api/skills/${encodeURIComponent(name)}/play`, { speed: 1.0 });
       });
 
+      renderSkills();
       refreshStatus();
       refreshSkills();
+      refreshVision();
       setInterval(refreshStatus, 2000);
       setInterval(refreshSkills, 1000);
+      setInterval(refreshVision, 300);
     </script>
   </body>
 </html>
