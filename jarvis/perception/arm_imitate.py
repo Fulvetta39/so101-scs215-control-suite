@@ -1,7 +1,10 @@
-"""Watch the operator's arm with a fixed camera and teach the SO101 the motion.
+"""Watch the operator's arm and teach the SO101 the motion.
 
-The laptop camera (not the wrist camera, which moves with the robot) watches
-the operator, who faces it and moves one arm in the plane beside the body.
+By default the robot's own wrist camera watches (frames from the robot
+service); the arm is parked and still while recording, so the view is fixed.
+Stand back far enough that the head, both shoulders and the moving arm are in
+the picture, face the robot, and move one arm in the plane beside the body.
+`--camera N` uses a local camera instead.
 MediaPipe Pose gives shoulder, elbow, wrist and hand points; they are reduced
 in memory to three joint angles relative to the start (see
 jarvis/robot/imitation.py, "Arm imitation"), and only those angles are sent to
@@ -125,7 +128,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="看手臂学动作")
     parser.add_argument("--name", required=True)
     parser.add_argument("--side", choices=("right", "left"), default="right")
-    parser.add_argument("--camera", type=int, default=0, help="fixed camera index (laptop camera)")
+    parser.add_argument("--camera", type=int, default=None, help="local camera index; default: robot wrist camera")
     parser.add_argument("--seconds", type=float, default=5.0)
     parser.add_argument("--countdown", type=int, default=3)
     parser.add_argument("--server", default="http://127.0.0.1:8000")
@@ -142,9 +145,32 @@ def main() -> int:
             num_poses=1,
         )
     )
-    capture = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
-    if not capture.isOpened():
-        raise SystemExit(f"打不开摄像头 {args.camera}")
+    if args.camera is None:
+        import urllib.request as _rq
+
+        import numpy as np
+
+        status = json.load(_rq.urlopen(f"{args.server}/api/status", timeout=3))
+        if status["robot"].get("smooth_tracking"):
+            raise SystemExit("跟踪还在运行，摄像头会动。请先停止跟踪再示范。")
+
+        class _RobotCamera:
+            def read(self):
+                try:
+                    with _rq.urlopen(f"{args.server}/api/frame?t={time.time_ns()}", timeout=2) as r:
+                        frame = cv2.imdecode(np.frombuffer(r.read(), dtype=np.uint8), cv2.IMREAD_COLOR)
+                    return frame is not None, frame
+                except OSError:
+                    return False, None
+
+            def release(self):
+                return None
+
+        capture = _RobotCamera()
+    else:
+        capture = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
+        if not capture.isOpened():
+            raise SystemExit(f"打不开摄像头 {args.camera}")
 
     for remaining in range(args.countdown, 0, -1):
         print(f"{remaining}…", flush=True)
