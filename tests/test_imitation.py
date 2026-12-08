@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from jarvis.perception.imitate import hand_pose, relative_samples, summarize, wrap_degrees
+from jarvis.perception.imitate import hand_pose, is_jump, relative_samples, summarize, wrap_degrees
 from jarvis.perception.types import UvPoint
 from jarvis.robot.config import load_settings
 from jarvis.robot.imitation import HandSample, ImitationGains, resample, retarget
@@ -44,7 +44,8 @@ def test_nod_maps_down_to_positive_wrist_flex_and_amplitude_is_capped() -> None:
     samples = [HandSample(t=i / 30, dx=0.0, dy=0.9 * min(1.0, i / 20), droll=0.0) for i in range(40)]
     frames = retarget(samples, base_pose(), identity_units, no_clamp, center=False)
     flex = [f["wrist_flex"] for f in frames]
-    assert max(flex) == pytest.approx(ImitationGains().max_flex_deg, abs=0.5)
+    limit = ImitationGains().max_flex_deg
+    assert limit * 0.85 < max(flex) < limit
     assert min(flex) >= 0.0
 
 
@@ -92,7 +93,7 @@ def test_learn_from_watching_saves_playable_skill(tmp_path: Path) -> None:
     arm.connect()
     teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
     with pytest.raises(RobotError, match="画面"):
-        teacher.learn_from_watching("挥手", wave(), hand_ratio=0.3)
+        teacher.learn_from_watching("挥手", wave(), hand_ratio=0.2)
     result = teacher.learn_from_watching("挥手", wave(amplitude=0.05), hand_ratio=0.9)
     assert result["ok"] and teacher.store.names() == ["挥手"]
     start = arm.positions()
@@ -134,3 +135,48 @@ def test_one_sided_wave_is_centered_and_roll_ignored_by_default() -> None:
     pans = [f["shoulder_pan"] for f in frames]
     assert max(pans) > 8.0 and min(pans) < -8.0
     assert all(f["wrist_roll"] == 0.0 for f in frames)
+
+
+def test_big_casual_wave_saturates_softly() -> None:
+    frames = retarget(wave(amplitude=0.8), base_pose(), identity_units, no_clamp)
+    pans = [f["shoulder_pan"] for f in frames]
+    limit = ImitationGains().max_pan_deg
+    assert limit * 0.85 < max(pans) < limit and -limit < min(pans) < -limit * 0.85
+    # Still a wave, not a flat-topped square: few frames sit near the limit.
+    near_limit = sum(1 for p in pans if abs(p) > limit * 0.97)
+    assert near_limit < len(pans) * 0.3
+
+
+def test_jump_filter_rejects_detector_swaps() -> None:
+    obs = [(0.0, (0.3, 0.5, 0.0))]
+    assert not is_jump(obs, 1 / 30, (0.35, 0.5, 0.0))  # 1.5 widths/s: a fast wave
+    assert is_jump(obs, 1 / 30, (0.8, 0.5, 0.0))  # 15 widths/s: another hand
+
+
+def test_fast_wave_playback_keeps_amplitude_by_stretching_time(tmp_path: Path) -> None:
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    # 2.5 Hz wave, the kind of quick casual wave a visitor makes.
+    fast = [
+        HandSample(t=i / 30, dx=0.3 * math.sin(2 * math.pi * 2.5 * i / 30), dy=0.0, droll=0.0)
+        for i in range(90)
+    ]
+    teacher.learn_from_watching("快挥", fast, hand_ratio=0.9)
+    saved = teacher.store.load("快挥")["frames"]
+    start = arm.positions()["shoulder_pan"]
+    target_peak = max(abs(f["shoulder_pan"] - saved[0]["shoulder_pan"]) for f in saved)
+    seen = []
+    original_tick = teacher._tick
+
+    def record(command, period):
+        seen.append(command["shoulder_pan"])
+        original_tick(command, period)
+
+    teacher._tick = record
+    result = teacher.play("快挥", speed=1.0)
+    reached = max(abs(p - saved[0]["shoulder_pan"]) for p in seen)
+    assert reached > target_peak * 0.9
+    assert result["play_s"] > 3.0  # stretched, not rushed
+    assert arm.positions()["shoulder_pan"] == pytest.approx(start, abs=0.5)
+    arm.disconnect()

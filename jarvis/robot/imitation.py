@@ -26,7 +26,9 @@ from .skills import smooth_frames, trim_idle
 
 MIN_SAMPLES = 10
 MAX_SAMPLES = 30 * 20  # 20 s at 30 Hz
-MIN_HAND_RATIO = 0.6
+# Big, casual demo waves often leave the frame for a moment; gaps are
+# interpolated, so a lower coverage is still usable.
+MIN_HAND_RATIO = 0.4
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,14 @@ class HandSample:
 
 def _clamp(value: float, limit: float) -> float:
     return max(-limit, min(limit, value))
+
+
+def _soft_limit(value: float, limit: float) -> float:
+    """Saturate smoothly: small motions keep their gain, big ones approach
+    the limit without flat-topping, so a large wave still looks like a wave."""
+    if limit <= 0:
+        return 0.0
+    return limit * math.tanh(value / limit)
 
 
 def resample(samples: Sequence[HandSample], rate_hz: float) -> list[HandSample]:
@@ -106,9 +116,9 @@ def retarget(
     frames = []
     for s in timeline:
         offsets = {
-            "shoulder_pan": _clamp(gains.pan_deg_per_width * s.dx, gains.max_pan_deg),
-            "wrist_flex": _clamp(gains.flex_deg_per_height * s.dy, gains.max_flex_deg),
-            "wrist_roll": _clamp(gains.roll_scale * s.droll, gains.max_roll_deg),
+            "shoulder_pan": _soft_limit(gains.pan_deg_per_width * s.dx, gains.max_pan_deg),
+            "wrist_flex": _soft_limit(gains.flex_deg_per_height * s.dy, gains.max_flex_deg),
+            "wrist_roll": _soft_limit(gains.roll_scale * s.droll, gains.max_roll_deg),
         }
         frame = {}
         for joint in JOINTS:

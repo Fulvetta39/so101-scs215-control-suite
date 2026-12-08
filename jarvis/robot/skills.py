@@ -35,6 +35,13 @@ APPROACH_MAX_DEG_PER_S = 15.0
 MAX_NAME_LENGTH = 32
 
 
+def _frame_at(frames: list[dict[str, float]], position: float) -> dict[str, float]:
+    lo = int(position)
+    hi = min(len(frames) - 1, lo + 1)
+    frac = position - lo
+    return {j: frames[lo][j] + (frames[hi][j] - frames[lo][j]) * frac for j in JOINTS}
+
+
 def clean_name(name: str) -> str:
     cleaned = " ".join(str(name).split())
     if not cleaned or len(cleaned) > MAX_NAME_LENGTH:
@@ -285,18 +292,37 @@ class SkillTeacher:
             command = dict(frames[0])
             position = 0.0
             ticks = 0
+            max_deg_per_s = PLAY_MAX_DEG_PER_S * speed
+            # Time-out bound covers both the nominal time and the time the
+            # speed cap needs for the whole path.
+            path_deg = sum(
+                max(abs(frames[k + 1][j] - frames[k][j]) / max(arm.to_units(j, 1.0), 1e-9) for j in JOINTS)
+                for k in range(total)
+            )
+            limit_ticks = (
+                (total / max(step_in_frames, 1e-6) + path_deg / max_deg_per_s * PLAY_RATE_HZ) * 2
+                + PLAY_RATE_HZ * 10
+            )
             while True:
-                position = min(float(total), position + step_in_frames)
-                lo = int(position)
-                hi = min(total, lo + 1)
-                frac = position - lo
-                target = {j: frames[lo][j] + (frames[hi][j] - frames[lo][j]) * frac for j in JOINTS}
-                command = self._limited_step(command, target, PLAY_MAX_DEG_PER_S * speed, period)
+                # Advance the playhead, but slow it down when the next target
+                # would need more than the speed cap: fast demonstrations are
+                # stretched in time and keep their amplitude, instead of the
+                # limiter cutting the corners off every swing.
+                advance = step_in_frames
+                for _ in range(4):
+                    target = _frame_at(frames, min(float(total), position + advance))
+                    ratio = self._speed_ratio(command, target, max_deg_per_s, period)
+                    if ratio <= 1.0:
+                        break
+                    advance /= ratio
+                position = min(float(total), position + advance)
+                target = _frame_at(frames, position)
+                command = self._limited_step(command, target, max_deg_per_s, period)
                 self._tick(command, period)
                 ticks += 1
                 if position >= total and all(abs(command[j] - frames[-1][j]) < 1e-6 for j in JOINTS):
                     break
-                if ticks > (total / max(step_in_frames, 1e-6)) * 4 + PLAY_RATE_HZ * 10:
+                if ticks > limit_ticks:
                     raise RobotError("回放超时，已停止。")
             final = arm.backend.get_positions()
         return {
@@ -317,6 +343,17 @@ class SkillTeacher:
             if ticks > PLAY_RATE_HZ * 30:
                 raise RobotError("移动到技能起点超时，已停止。")
         return ticks
+
+    def _speed_ratio(
+        self, command: dict[str, float], target: dict[str, float], deg_per_s: float, period: float
+    ) -> float:
+        arm = self.arm
+        worst = 0.0
+        for joint in JOINTS:
+            max_units = arm.to_units(joint, deg_per_s * period)
+            if max_units > 0:
+                worst = max(worst, abs(target[joint] - command[joint]) / max_units)
+        return worst
 
     def _limited_step(
         self, command: dict[str, float], target: dict[str, float], deg_per_s: float, period: float

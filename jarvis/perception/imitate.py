@@ -40,6 +40,19 @@ def hand_pose(landmarks: Sequence[UvPoint]) -> tuple[float, float, float] | None
     return cx, cy, roll
 
 
+MAX_HAND_SPEED = 4.0  # image widths/heights per second; faster = detection swap
+
+
+def is_jump(observations, t: float, pose: tuple[float, float, float]) -> bool:
+    """True if the hand moved implausibly fast since the last kept sample
+    (usually the detector switching to another hand or a false positive)."""
+    if not observations:
+        return False
+    last_t, (x, y, _) = observations[-1]
+    dt = max(t - last_t, 1.0 / 30.0)
+    return math.hypot(pose[0] - x, pose[1] - y) / dt > MAX_HAND_SPEED
+
+
 def wrap_degrees(angle: float) -> float:
     return (angle + 180.0) % 360.0 - 180.0
 
@@ -119,7 +132,7 @@ def main() -> int:
                 continue
             hand = max(result.hands, key=lambda h: h.confidence)
             pose = hand_pose(hand.landmarks_uv)
-            if pose is not None:
+            if pose is not None and not is_jump(observations, now, pose):
                 observations.append((now, pose))
     print("示范结束", flush=True)
 
