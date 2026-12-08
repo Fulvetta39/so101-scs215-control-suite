@@ -40,6 +40,19 @@ class SkillName(BaseModel):
     name: str = Field(min_length=1, max_length=32)
 
 
+class WatchedSample(BaseModel):
+    t: float
+    dx: float = Field(ge=-1.0, le=1.0)
+    dy: float = Field(ge=-1.0, le=1.0)
+    droll: float = Field(ge=-180.0, le=180.0)
+
+
+class WatchedMotion(BaseModel):
+    name: str = Field(min_length=1, max_length=32)
+    hand_ratio: float = Field(ge=0.0, le=1.0)
+    samples: list[WatchedSample] = Field(min_length=1, max_length=600)
+
+
 class SkillPlay(BaseModel):
     speed: float = Field(default=0.5, ge=0.1, le=1.0)
 
@@ -346,6 +359,19 @@ async def teach_cancel(request: Request) -> dict:
     runtime = runtime_from_request(request)
     async with runtime.servo_lock:
         return await _skill_call(runtime.teacher.cancel)
+
+
+@app.post("/api/skills/imitate")
+async def imitate(request: Request, body: WatchedMotion) -> dict:
+    """Save a skill from a watched hand motion. No arm motion happens here."""
+    from .imitation import HandSample
+
+    runtime = runtime_from_request(request)
+    samples = [HandSample(s.t, s.dx, s.dy, s.droll) for s in body.samples]
+    async with runtime.servo_lock:
+        return await _skill_call(
+            runtime.teacher.learn_from_watching, body.name, samples, body.hand_ratio
+        )
 
 
 @app.post("/api/skills/{skill_name}/play")

@@ -240,6 +240,29 @@ class SkillTeacher:
         self._finish_recording()
         return {"ok": True, "message": "示教已取消，未保存。"}
 
+    def learn_from_watching(self, name: str, samples, hand_ratio: float) -> dict[str, object]:
+        """Save a skill retargeted from a watched hand motion (see imitation.py)."""
+        from .imitation import MIN_HAND_RATIO, retarget
+
+        skill_name = clean_name(name)
+        if self.teaching:
+            raise RobotError("示教中不能学习观察到的动作。")
+        if hand_ratio < MIN_HAND_RATIO:
+            raise RobotError(
+                f"只有 {hand_ratio:.0%} 的画面看到了手，请让手一直留在画面里再试。"
+            )
+        arm = self.arm
+        base = arm.positions()
+        frames = retarget(samples, base, arm.to_units, arm.clamp_position, rate_hz=RECORD_RATE_HZ)
+        skill = self.store.save(skill_name, frames, RECORD_RATE_HZ)
+        return {
+            "ok": True,
+            "message": f"看会了动作“{skill_name}”，时长 {skill['duration_s']} 秒。",
+            "name": skill_name,
+            "frames": len(frames),
+            "duration_s": skill["duration_s"],
+        }
+
     def play(self, name: str, speed: float = 1.0) -> dict[str, object]:
         if self.teaching:
             raise RobotError("示教中不能回放。")
