@@ -33,13 +33,16 @@ MIN_HAND_RATIO = 0.4
 
 @dataclass(frozen=True)
 class ImitationGains:
-    pan_deg_per_width: float = 60.0
+    pan_deg_per_width: float = 90.0
     flex_deg_per_height: float = 50.0
     # Wrist roll is off by default: a wave is pan only, and roll is noisy.
     roll_scale: float = 0.0
     max_pan_deg: float = 30.0
     max_flex_deg: float = 25.0
     max_roll_deg: float = 45.0
+    # The weaker axis of a gesture is scaled by this: the up-down arc of the
+    # fingertips in a side-to-side wave is a by-product of the elbow, not intent.
+    minor_axis_scale: float = 0.2
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,11 @@ def retarget(
         my = sum(s.dy for s in timeline) / len(timeline)
         mr = sum(s.droll for s in timeline) / len(timeline)
         timeline = [HandSample(s.t, s.dx - mx, s.dy - my, s.droll - mr) for s in timeline]
+    # Keep the dominant direction of the gesture and damp the other one.
+    x_span = max(s.dx for s in timeline) - min(s.dx for s in timeline)
+    y_span = max(s.dy for s in timeline) - min(s.dy for s in timeline)
+    kx, ky = (1.0, gains.minor_axis_scale) if x_span >= y_span else (gains.minor_axis_scale, 1.0)
+    timeline = [HandSample(s.t, s.dx * kx, s.dy * ky, s.droll) for s in timeline]
     frames = []
     for s in timeline:
         offsets = {

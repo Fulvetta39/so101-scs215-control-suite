@@ -34,8 +34,9 @@ def test_wave_maps_to_pan_with_verified_sign() -> None:
     frames = retarget(wave(), base_pose(), identity_units, no_clamp)
     pans = [f["shoulder_pan"] for f in frames]
     # Hand toward image right (+dx) turns the camera toward image right (+pan).
-    assert max(pans) == pytest.approx(60.0 * 0.2, rel=0.1)
-    assert min(pans) == pytest.approx(-60.0 * 0.2, rel=0.1)
+    expected = 30.0 * math.tanh(90.0 * 0.2 / 30.0)
+    assert max(pans) == pytest.approx(expected, rel=0.1)
+    assert min(pans) == pytest.approx(-expected, rel=0.1)
     assert all(abs(f["wrist_flex"]) < 1e-9 and f["elbow_flex"] == 0.0 for f in frames)
     assert frames[-1] == base_pose()  # ends back at the viewing pose
 
@@ -180,3 +181,25 @@ def test_fast_wave_playback_keeps_amplitude_by_stretching_time(tmp_path: Path) -
     assert result["play_s"] > 3.0  # stretched, not rushed
     assert arm.positions()["shoulder_pan"] == pytest.approx(start, abs=0.5)
     arm.disconnect()
+
+
+def test_wave_arc_up_down_is_damped_but_nod_is_kept() -> None:
+    # Side-to-side wave whose fingertips also rise and fall (arc around the elbow).
+    arc = [
+        HandSample(
+            t=i / 30,
+            dx=0.3 * math.sin(2 * math.pi * i / 30),
+            dy=0.2 * abs(math.sin(2 * math.pi * i / 30)),
+            droll=0.0,
+        )
+        for i in range(90)
+    ]
+    frames = retarget(arc, base_pose(), identity_units, no_clamp)
+    pan_span = max(f["shoulder_pan"] for f in frames) - min(f["shoulder_pan"] for f in frames)
+    flex_span = max(f["wrist_flex"] for f in frames) - min(f["wrist_flex"] for f in frames)
+    assert pan_span > 40.0 and flex_span < 3.0
+    # A real nod (mostly vertical) still drives the wrist.
+    nod = [HandSample(t=s.t, dx=s.dy * 0.3, dy=s.dx, droll=0.0) for s in arc]
+    frames = retarget(nod, base_pose(), identity_units, no_clamp)
+    flex_span = max(f["wrist_flex"] for f in frames) - min(f["wrist_flex"] for f in frames)
+    assert flex_span > 20.0
