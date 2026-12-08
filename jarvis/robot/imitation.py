@@ -141,3 +141,90 @@ def retarget(
     # End where it started so a replay leaves the arm in the viewing pose.
     frames.append({joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS})
     return frames
+
+
+# --- Arm imitation ----------------------------------------------------------
+#
+# A fixed camera (the laptop camera) watches the operator's arm. Perception
+# measures three planar angles in the image, relative to where the arm started:
+#
+#   dshoulder  upper arm vs. the torso's downward direction
+#   delbow     forearm vs. upper arm
+#   dwrist     hand vs. forearm
+#
+# Each is in degrees, + = rotating the arm outward/upward (mirrored so the left
+# and right arm read the same). SO101 joints 2, 3 and 4 bend in one vertical
+# plane, so the three angles map one-to-one onto shoulder_lift, elbow_flex and
+# wrist_flex around the current pose. The signs below must be verified on the
+# real arm with a single small step before the first replay.
+
+MIN_ARM_RATIO = 0.5
+
+
+@dataclass(frozen=True)
+class ArmGains:
+    shoulder_sign: float = 1.0
+    elbow_sign: float = 1.0
+    wrist_sign: float = 1.0
+    scale: float = 1.0
+    max_shoulder_deg: float = 35.0
+    max_elbow_deg: float = 45.0
+    max_wrist_deg: float = 35.0
+
+
+@dataclass(frozen=True)
+class ArmSample:
+    t: float
+    dshoulder: float
+    delbow: float
+    dwrist: float
+
+
+ARM_JOINTS = (
+    ("shoulder_lift", "dshoulder", "shoulder_sign", "max_shoulder_deg"),
+    ("elbow_flex", "delbow", "elbow_sign", "max_elbow_deg"),
+    ("wrist_flex", "dwrist", "wrist_sign", "max_wrist_deg"),
+)
+
+
+def resample_arm(samples: Sequence[ArmSample], rate_hz: float) -> list[ArmSample]:
+    hand_like = [HandSample(s.t, s.dshoulder, s.delbow, s.dwrist) for s in samples]
+    return [ArmSample(s.t, s.dx, s.dy, s.droll) for s in resample(hand_like, rate_hz)]
+
+
+def retarget_arm(
+    samples: Sequence[ArmSample],
+    base_pose: dict[str, float],
+    to_units: Callable[[str, float], float],
+    clamp_position: Callable[[str, float], float],
+    *,
+    rate_hz: float = 30.0,
+    gains: ArmGains = ArmGains(),
+) -> list[dict[str, float]]:
+    if len(samples) < MIN_SAMPLES:
+        raise RobotError("看到手臂的时间太短，没有学到动作。")
+    if len(samples) > MAX_SAMPLES:
+        raise RobotError("观察时间过长。")
+    for s in samples:
+        if not all(math.isfinite(v) for v in (s.t, s.dshoulder, s.delbow, s.dwrist)):
+            raise RobotError("动作数据包含无效数值。")
+    frames = []
+    for s in resample_arm(samples, rate_hz):
+        offsets = {
+            joint: _soft_limit(
+                getattr(gains, sign) * gains.scale * getattr(s, field), getattr(gains, limit)
+            )
+            for joint, field, sign, limit in ARM_JOINTS
+        }
+        frame = {}
+        for joint in JOINTS:
+            value = base_pose[joint]
+            if joint in offsets:
+                value += to_units(joint, offsets[joint])
+            frame[joint] = clamp_position(joint, value)
+        frames.append(frame)
+    frames = trim_idle(smooth_frames(frames))
+    if len(frames) < 5:
+        raise RobotError("几乎没有看到手臂在动，没有学到动作。")
+    frames.append({joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS})
+    return frames

@@ -53,6 +53,19 @@ class WatchedMotion(BaseModel):
     samples: list[WatchedSample] = Field(min_length=1, max_length=600)
 
 
+class WatchedArmSample(BaseModel):
+    t: float
+    dshoulder: float = Field(ge=-180.0, le=180.0)
+    delbow: float = Field(ge=-180.0, le=180.0)
+    dwrist: float = Field(ge=-180.0, le=180.0)
+
+
+class WatchedArmMotion(BaseModel):
+    name: str = Field(min_length=1, max_length=32)
+    visible_ratio: float = Field(ge=0.0, le=1.0)
+    samples: list[WatchedArmSample] = Field(min_length=1, max_length=600)
+
+
 class SkillPlay(BaseModel):
     speed: float = Field(default=0.5, ge=0.1, le=1.0)
 
@@ -371,6 +384,19 @@ async def imitate(request: Request, body: WatchedMotion) -> dict:
     async with runtime.servo_lock:
         return await _skill_call(
             runtime.teacher.learn_from_watching, body.name, samples, body.hand_ratio
+        )
+
+
+@app.post("/api/skills/imitate-arm")
+async def imitate_arm(request: Request, body: WatchedArmMotion) -> dict:
+    """Save a skill from a watched arm motion. No arm motion happens here."""
+    from .imitation import ArmSample
+
+    runtime = runtime_from_request(request)
+    samples = [ArmSample(s.t, s.dshoulder, s.delbow, s.dwrist) for s in body.samples]
+    async with runtime.servo_lock:
+        return await _skill_call(
+            runtime.teacher.learn_arm_from_watching, body.name, samples, body.visible_ratio
         )
 
 

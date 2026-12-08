@@ -270,6 +270,29 @@ class SkillTeacher:
             "duration_s": skill["duration_s"],
         }
 
+    def learn_arm_from_watching(self, name: str, samples, visible_ratio: float) -> dict[str, object]:
+        """Save a skill retargeted from a watched arm motion (see imitation.py)."""
+        from .imitation import MIN_ARM_RATIO, retarget_arm
+
+        skill_name = clean_name(name)
+        if self.teaching:
+            raise RobotError("示教中不能学习观察到的动作。")
+        if visible_ratio < MIN_ARM_RATIO:
+            raise RobotError(
+                f"只有 {visible_ratio:.0%} 的画面看清了手臂，请让肩、肘、手腕都留在画面里再试。"
+            )
+        arm = self.arm
+        base = arm.positions()
+        frames = retarget_arm(samples, base, arm.to_units, arm.clamp_position, rate_hz=RECORD_RATE_HZ)
+        skill = self.store.save(skill_name, frames, RECORD_RATE_HZ)
+        return {
+            "ok": True,
+            "message": f"看会了手臂动作“{skill_name}”，时长 {skill['duration_s']} 秒。",
+            "name": skill_name,
+            "frames": len(frames),
+            "duration_s": skill["duration_s"],
+        }
+
     def play(self, name: str, speed: float = 1.0) -> dict[str, object]:
         if self.teaching:
             raise RobotError("示教中不能回放。")
