@@ -30,7 +30,7 @@ IDLE_THRESHOLD_UNITS = 1.0
 PLAY_RATE_HZ = 30.0
 # Real-degree speed caps. Playback never exceeds these, even if the
 # demonstration was faster; it is stretched in time instead.
-PLAY_MAX_DEG_PER_S = 30.0
+PLAY_MAX_DEG_PER_S = 60.0
 APPROACH_MAX_DEG_PER_S = 15.0
 MAX_NAME_LENGTH = 32
 
