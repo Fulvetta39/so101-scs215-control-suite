@@ -42,7 +42,7 @@ def test_wave_maps_to_pan_with_verified_sign() -> None:
 
 def test_nod_maps_down_to_positive_wrist_flex_and_amplitude_is_capped() -> None:
     samples = [HandSample(t=i / 30, dx=0.0, dy=0.9 * min(1.0, i / 20), droll=0.0) for i in range(40)]
-    frames = retarget(samples, base_pose(), identity_units, no_clamp)
+    frames = retarget(samples, base_pose(), identity_units, no_clamp, center=False)
     flex = [f["wrist_flex"] for f in frames]
     assert max(flex) == pytest.approx(ImitationGains().max_flex_deg, abs=0.5)
     assert min(flex) >= 0.0
@@ -122,3 +122,15 @@ def test_imitate_endpoint_saves_without_moving(monkeypatch, tmp_path: Path) -> N
         low = client.post("/api/skills/imitate", json={"name": "x", "hand_ratio": 0.2, "samples": samples})
         assert low.status_code == 409
         assert client.get("/api/status").json()["robot"]["stopped"] == before["robot"]["stopped"]
+
+
+def test_one_sided_wave_is_centered_and_roll_ignored_by_default() -> None:
+    # Hand starts at the left edge and only moves right of it, while rotating.
+    samples = [
+        HandSample(t=i / 30, dx=0.2 + 0.2 * math.sin(2 * math.pi * i / 30), dy=0.0, droll=30.0 * (i % 2))
+        for i in range(90)
+    ]
+    frames = retarget(samples, base_pose(), identity_units, no_clamp)
+    pans = [f["shoulder_pan"] for f in frames]
+    assert max(pans) > 8.0 and min(pans) < -8.0
+    assert all(f["wrist_roll"] == 0.0 for f in frames)

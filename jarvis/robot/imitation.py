@@ -33,7 +33,8 @@ MIN_HAND_RATIO = 0.6
 class ImitationGains:
     pan_deg_per_width: float = 60.0
     flex_deg_per_height: float = 50.0
-    roll_scale: float = 1.0
+    # Wrist roll is off by default: a wave is pan only, and roll is noisy.
+    roll_scale: float = 0.0
     max_pan_deg: float = 30.0
     max_flex_deg: float = 25.0
     max_roll_deg: float = 45.0
@@ -85,6 +86,7 @@ def retarget(
     *,
     rate_hz: float = 30.0,
     gains: ImitationGains = ImitationGains(),
+    center: bool = True,
 ) -> list[dict[str, float]]:
     if len(samples) < MIN_SAMPLES:
         raise RobotError("看到手的时间太短，没有学到动作。")
@@ -93,8 +95,16 @@ def retarget(
     for s in samples:
         if not all(math.isfinite(v) for v in (s.t, s.dx, s.dy, s.droll)):
             raise RobotError("动作数据包含无效数值。")
+    timeline = resample(samples, rate_hz)
+    if center:
+        # Oscillate around the viewing pose instead of the hand's first
+        # position, so a wave that started at one edge is not one-sided.
+        mx = sum(s.dx for s in timeline) / len(timeline)
+        my = sum(s.dy for s in timeline) / len(timeline)
+        mr = sum(s.droll for s in timeline) / len(timeline)
+        timeline = [HandSample(s.t, s.dx - mx, s.dy - my, s.droll - mr) for s in timeline]
     frames = []
-    for s in resample(samples, rate_hz):
+    for s in timeline:
         offsets = {
             "shoulder_pan": _clamp(gains.pan_deg_per_width * s.dx, gains.max_pan_deg),
             "wrist_flex": _clamp(gains.flex_deg_per_height * s.dy, gains.max_flex_deg),
