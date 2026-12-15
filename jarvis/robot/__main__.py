@@ -22,6 +22,7 @@ def main() -> None:
     settings = load_settings(args.config)
     os.environ["SO101_CONFIG"] = str(settings.config_path)
     load_dotenv(settings.root / ".env")
+    load_dotenv(settings.root.parent / ".env")
 
     logging.basicConfig(
         level=args.log_level.upper(),

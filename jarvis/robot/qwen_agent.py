@@ -39,12 +39,14 @@ class QwenRobotAgent:
         camera: CameraService,
         max_turn_motion_degrees: float,
         client: Any | None = None,
+        teacher=None,
+        watcher=None,
     ):
         self.settings = settings
         self.arm = arm
         self.camera = camera
         self.client = client or self._make_client()
-        self.toolbox = ArmToolbox(arm, camera, max_turn_motion_degrees)
+        self.toolbox = ArmToolbox(arm, camera, max_turn_motion_degrees, teacher, watcher)
         self.history: deque[dict[str, str]] = deque(
             maxlen=max(2, settings.history_turns * 2)
         )
@@ -53,7 +55,7 @@ class QwenRobotAgent:
 
     def _make_client(self) -> OpenAI:
         api_key = os.getenv(self.settings.api_key_env, "").strip()
-        if not api_key:
+        if not api_key or api_key == "sk-your-api-key":
             raise AgentError(
                 f"未设置环境变量 {self.settings.api_key_env}。请参考 .env.example 配置 API Key。"
             )
@@ -87,6 +89,10 @@ class QwenRobotAgent:
                 "robot_backend": self.arm.settings.backend,
                 "emergency_stop_active": self.arm.stopped,
             }
+            if self.toolbox.teacher is not None:
+                context["action_library"] = self.toolbox.teacher.store.names()
+                context["has_unsaved_recording"] = self.toolbox.teacher.status()["draft"] is not None
+                context["recording_in_progress"] = bool(self.toolbox.watcher and self.toolbox.watcher.running)
 
             content: list[dict[str, Any]] = []
             if audio_wav:
@@ -100,13 +106,17 @@ class QwenRobotAgent:
                         },
                     }
                 )
-            encoded_image = base64.b64encode(image).decode("ascii")
-            content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{encoded_image}"},
-                }
-            )
+            # Qwen-Omni accepts text plus ONE other modality per request, so a
+            # spoken turn goes without the camera image.
+            send_images = not audio_wav
+            if send_images:
+                encoded_image = base64.b64encode(image).decode("ascii")
+                content.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{encoded_image}"},
+                    }
+                )
             user_text = (
                 f"本轮用户文字：{text.strip() or '（无文字，请直接理解语音）'}\n"
                 f"实时上下文：{json.dumps(context, ensure_ascii=False)}"
@@ -154,7 +164,7 @@ class QwenRobotAgent:
                     )
                     refresh_image = refresh_image or bool(result.get("refresh_image"))
 
-                if refresh_image and rounds < self.settings.max_tool_rounds:
+                if send_images and refresh_image and rounds < self.settings.max_tool_rounds:
                     fresh_image = self.camera.jpeg()
                     messages.append(
                         {

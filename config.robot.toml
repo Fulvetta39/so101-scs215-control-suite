@@ -39,7 +39,7 @@ fallback_to_demo = false
 rotate = 0
 
 [llm]
-enabled = false
+enabled = true
 backend = "qwen"
 base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 model = "qwen3.8-omni-flash"

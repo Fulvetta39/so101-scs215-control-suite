@@ -88,7 +88,9 @@ class ServoCorrection(BaseModel):
 
 
 def build_runtime(settings: Settings) -> Runtime:
+    # The handoff keeps one .env next to the project folder; a local one wins.
     load_dotenv(settings.root / ".env")
+    load_dotenv(settings.root.parent / ".env")
     camera = CameraService(settings.camera)
     arm = ArmController(settings.robot)
     runtime = Runtime(settings=settings, camera=camera, arm=arm)
@@ -114,6 +116,8 @@ def build_runtime(settings: Settings) -> Runtime:
                 arm,
                 camera,
                 max_turn_motion_degrees=settings.robot.max_turn_motion_degrees,
+                teacher=runtime.teacher,
+                watcher=runtime.watcher,
             )
         except Exception as exc:
             runtime.agent_error = str(exc)

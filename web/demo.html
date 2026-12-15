@@ -117,6 +117,10 @@
       .msg { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
       .teaching { border-color: var(--warn); }
       [hidden] { display: none !important; }
+      .mic { width: 100%; padding: 14px; font-size: 16px; border-radius: 14px; }
+      .mic.live { border-color: var(--bad); color: var(--bad); animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 50% { opacity: .55; } }
+      .heard { margin: 10px 0 0; font-size: 14px; line-height: 1.5; }
       .watch-btn { width: 100%; margin-top: 8px; border-color: rgba(111, 211, 160, .45); color: var(--ok); }
       @media (max-width: 900px) {
         .app { grid-template-columns: 1fr; }
@@ -158,6 +162,13 @@
             <div><dt>摄像头</dt><dd><span class="dot" id="cameraDot"></span><span id="camera">--</span></dd></div>
             <div><dt>动作</dt><dd><span class="dot" id="safetyDot"></span><span id="safety">--</span></dd></div>
           </dl>
+        </div>
+
+        <div class="card">
+          <h2>语音</h2>
+          <button class="mic" id="mic" disabled>点一下开始说话</button>
+          <p class="heard" id="heard"></p>
+          <p class="msg" id="voiceMsg">正在检查语音服务…</p>
         </div>
 
         <div class="card" id="skillCard">
@@ -346,7 +357,118 @@
         }
       });
 
+      // Voice: click to talk, click again to send. Qwen-Omni hears the audio,
+      // sees the wrist camera and uses the action-library tools.
+      let voiceReady = false;
+      let voiceBusy = false;
+      let rec = null;
+      function speak(text) {
+        if (!("speechSynthesis" in window) || !text) return;
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = "zh-CN";
+        const voice = speechSynthesis.getVoices().find((v) => /^zh/i.test(v.lang));
+        if (voice) u.voice = voice;
+        speechSynthesis.speak(u);
+      }
+      function toWav(chunks, inRate) {
+        const total = chunks.reduce((n, c) => n + c.length, 0);
+        const ratio = inRate / 16000;
+        const out = new Int16Array(Math.max(1, Math.floor(total / ratio)));
+        const flat = new Float32Array(total);
+        let o = 0;
+        for (const c of chunks) { flat.set(c, o); o += c.length; }
+        for (let i = 0; i < out.length; i += 1) {
+          const s = Math.max(-1, Math.min(1, flat[Math.floor(i * ratio)]));
+          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        const buf = new ArrayBuffer(44 + out.length * 2);
+        const v = new DataView(buf);
+        const w = (off, s) => { for (let i = 0; i < s.length; i += 1) v.setUint8(off + i, s.charCodeAt(i)); };
+        w(0, "RIFF"); v.setUint32(4, 36 + out.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+        v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true);
+        v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, out.length * 2, true);
+        new Int16Array(buf, 44).set(out);
+        return new Blob([buf], { type: "audio/wav" });
+      }
+      async function startTalking() {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        const ctx = new AudioContext();
+        const src = ctx.createMediaStreamSource(stream);
+        const node = ctx.createScriptProcessor(4096, 1, 1);
+        const mute = ctx.createGain();
+        mute.gain.value = 0;
+        const chunks = [];
+        node.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+        src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+        rec = { stream, ctx, node, chunks, started: performance.now() };
+      }
+      async function stopTalking() {
+        const r = rec;
+        rec = null;
+        r.node.onaudioprocess = null;
+        r.stream.getTracks().forEach((t) => t.stop());
+        const rate = r.ctx.sampleRate;
+        await r.ctx.close();
+        if (performance.now() - r.started < 500 || !r.chunks.length) return null;
+        return toWav(r.chunks, rate);
+      }
+      function renderMic() {
+        const mic = $("mic");
+        mic.disabled = !voiceReady || voiceBusy;
+        mic.classList.toggle("live", !!rec);
+        mic.textContent = rec ? "说完了，点一下发送" : voiceBusy ? "正在理解…" : "点一下开始说话";
+      }
+      $("mic").addEventListener("click", async () => {
+        if (!rec) {
+          try { await startTalking(); $("voiceMsg").textContent = "在听…"; }
+          catch { $("voiceMsg").textContent = "打不开麦克风，请在浏览器里允许使用麦克风。"; }
+          renderMic();
+          return;
+        }
+        const wav = await stopTalking();
+        if (!wav) { $("voiceMsg").textContent = "太短了，再说一次。"; renderMic(); return; }
+        voiceBusy = true; renderMic();
+        $("voiceMsg").textContent = "";
+        try {
+          const form = new FormData();
+          form.append("text", "");
+          form.append("audio", wav, "voice.wav");
+          const response = await fetch("/api/chat", { method: "POST", body: form });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || "请求失败");
+          $("heard").textContent = data.reply;
+          speak(data.reply);
+          if ((data.actions || []).some((a) => a.tool === "record_new_action" && a.ok)) {
+            selected = NEW; render();
+            msg.textContent = "3 秒后开始录 5 秒，请站进画面做动作。";
+            if (!watchTimer) watchTimer = setInterval(pollWatch, 400);
+          }
+          await refreshSkills(); render();
+        } catch (error) {
+          $("voiceMsg").textContent = `没有完成：${error.message}`;
+        } finally {
+          voiceBusy = false; renderMic(); refreshStatus();
+        }
+      });
+      async function refreshVoice() {
+        try {
+          const state = await (await fetch("/api/status", { cache: "no-store" })).json();
+          voiceReady = !!state.agent_ready;
+          if (!voiceBusy && !rec) {
+            $("voiceMsg").textContent = voiceReady
+              ? "可以说：录一个新动作／播放／存起来，叫挥手／做一下挥手／停"
+              : "语音未就绪：需要在 .env 里填入 DashScope API Key。";
+          }
+        } catch { voiceReady = false; }
+        renderMic();
+      }
+
       render();
+      refreshVoice();
       refreshStatus();
       refreshSkills();
       refreshVision();

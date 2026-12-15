@@ -81,7 +81,7 @@ def test_agent_executes_tool_and_returns_text() -> None:
         arm.disconnect()
 
 
-def test_agent_sends_audio_and_wrist_image_in_one_turn() -> None:
+def test_agent_sends_audio_without_image_in_spoken_turn() -> None:
     settings = load_settings("config.toml")
     settings.camera.backend = "demo"
     arm = ArmController(settings.robot)
@@ -107,10 +107,12 @@ def test_agent_sends_audio_and_wrist_image_in_one_turn() -> None:
             if message["role"] == "user" and isinstance(message["content"], list)
         )
         types = {item["type"] for item in content}
-        assert types == {"input_audio", "image_url", "text"}
+        # Qwen-Omni takes text + one other modality: a spoken turn has no image.
+        assert types == {"input_audio", "text"}
         assert completions.calls[0]["model"] == "qwen3.8-omni-flash"
         assert completions.calls[0]["tools"]
     finally:
         camera.stop()
         arm.disconnect()
+
 

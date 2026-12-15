@@ -26,9 +26,19 @@ class ToolEvent:
 
 
 class ArmToolbox:
-    def __init__(self, arm: ArmController, camera: CameraService, max_turn_motion_degrees: float):
+    def __init__(
+        self,
+        arm: ArmController,
+        camera: CameraService,
+        max_turn_motion_degrees: float,
+        teacher=None,
+        watcher=None,
+    ):
         self.arm = arm
         self.camera = camera
+        # Action library (skills.SkillTeacher) and "watch me" runner (watcher.WatchRunner).
+        self.teacher = teacher
+        self.watcher = watcher
         self.max_turn_motion_degrees = max_turn_motion_degrees
         self._motion_used = 0.0
         self._lock = threading.Lock()
@@ -86,6 +96,9 @@ class ArmToolbox:
                 self.arm.halt()
                 result = {"ok": True, "message": "已停止，机械臂保持当前位置。"}
                 event = self._event(name, arguments, result, refresh_image=False)
+            elif name in LIBRARY_TOOLS:
+                result = self._library(name, arguments)
+                event = self._event(name, arguments, result, refresh_image=False)
             else:
                 raise RobotError(f"未知工具：{name}")
             self.events.append(event)
@@ -95,6 +108,39 @@ class ArmToolbox:
             result = {"ok": False, "message": str(exc), "refresh_image": False}
             self.events.append(ToolEvent(name, arguments, False, str(exc)))
             return result
+
+    def _library(self, name: str, arguments: dict) -> dict:
+        if self.teacher is None or self.watcher is None:
+            raise RobotError("动作库未就绪。")
+        teacher = self.teacher
+        if name == "list_actions":
+            draft = teacher.status()["draft"]
+            return {
+                "ok": True,
+                "message": "动作库：" + ("、".join(teacher.store.names()) or "空"),
+                "actions": teacher.store.names(),
+                "has_unsaved_recording": draft is not None,
+            }
+        if name == "record_new_action":
+            if self.arm.status().get("smooth_tracking"):
+                raise RobotError("跟踪还在运行，摄像头会动。请先停止跟踪再录制。")
+            teacher.discard_draft()
+            self.watcher.start("新动作", "auto")
+            return {
+                "ok": True,
+                "message": "3 秒后开始录 5 秒，请站进画面做动作。录完需要用户说“播放”“存起来”或“重录”。",
+            }
+        if self.watcher.running:
+            raise RobotError("还在录制中，请等录完。")
+        if name == "play_new_action":
+            return teacher.play_draft(1.0)
+        if name == "save_new_action":
+            return teacher.save_draft(str(arguments["name"]))
+        if name == "discard_new_action":
+            return teacher.discard_draft()
+        if name == "play_action":
+            return teacher.play(str(arguments["name"]), 1.0)
+        raise RobotError(f"未知工具：{name}")
 
     def _event(
         self,
@@ -110,6 +156,16 @@ class ArmToolbox:
             message=str(result.get("message", "")),
             refresh_image=refresh_image,
         )
+
+
+LIBRARY_TOOLS = {
+    "list_actions",
+    "record_new_action",
+    "play_new_action",
+    "save_new_action",
+    "discard_new_action",
+    "play_action",
+}
 
 
 def tool_result_json(result: dict) -> str:
