@@ -129,7 +129,7 @@ def test_mirror_turn_ramps_base_out_and_back() -> None:
     assert pans[0] == 0.0 and pans[-1] == 0.0
     assert min(pans) == pytest.approx(-90.0)
     # Eased ramp: no single step bigger than a 2 s smoothstep allows.
-    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 60 * 1.6
+    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 120 * 1.6
     # The arm motion itself happens while turned.
     turned = [f for f in frames if f["shoulder_pan"] == pytest.approx(-90.0)]
     assert max(f["shoulder_lift"] for f in turned) > 20.0
@@ -144,4 +144,25 @@ def test_learn_arm_mirrors_by_side(tmp_path: Path) -> None:
     right = min(f["shoulder_pan"] for f in teacher.store.load("右")["frames"])
     left = max(f["shoulder_pan"] for f in teacher.store.load("左")["frames"])
     assert right < arm.positions()["shoulder_pan"] < left
+    arm.disconnect()
+
+
+def test_servo_fault_during_play_halts_and_reports(tmp_path: Path) -> None:
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    teacher.learn_arm_from_watching("抬手", swing(amp=10.0), visible_ratio=0.9, mirror=False)
+    calls = {"n": 0}
+    original = arm.backend.send_positions
+
+    def flaky(positions):
+        calls["n"] += 1
+        if calls["n"] > 5:
+            raise RuntimeError("Input voltage error!")
+        return original(positions)
+
+    arm.backend.send_positions = flaky
+    with pytest.raises(RobotError, match="舵机通信失败"):
+        teacher.play("抬手", speed=1.0)
+    assert arm.status()["stopped"] and "voltage" in arm.status()["last_error"]
     arm.disconnect()

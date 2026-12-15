@@ -170,14 +170,14 @@ class ArmGains:
     wrist_sign: float = -1.0
     scale: float = 1.0
     max_shoulder_deg: float = 35.0
-    max_elbow_deg: float = 45.0
+    max_elbow_deg: float = 30.0
     max_wrist_deg: float = 35.0
     # Joints 2-4 bend in one vertical plane. Facing the operator, that plane
     # runs toward/away from them, so a person's side-to-side arm motion would
     # come out front-to-back. Turning the base this far first puts the plane
     # across the operator's view, like a mirror image of their arm.
     mirror_turn_deg: float = 90.0
-    turn_seconds: float = 2.0
+    turn_seconds: float = 4.0
 
 
 @dataclass(frozen=True)

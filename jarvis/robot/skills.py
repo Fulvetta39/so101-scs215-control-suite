@@ -403,5 +403,13 @@ class SkillTeacher:
         if arm._stop.is_set():
             arm._interrupt_hardware()
             raise RobotError("技能回放已由停止中断。")
-        arm.backend.send_positions(command)
+        try:
+            arm.backend.send_positions(command)
+        except Exception as exc:
+            # A servo fault mid-motion (e.g. an input-voltage error): stop,
+            # hold what we can, and report instead of a bare server error.
+            message = f"回放中舵机通信失败，已停止并保持：{exc}"
+            arm._last_error = message
+            arm.halt()
+            raise RobotError(message) from exc
         time.sleep(period)
