@@ -116,6 +116,12 @@
       details[open] summary { margin-bottom: 8px; }
       .msg { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
       .teaching { border-color: var(--warn); }
+      .seg { display: flex; gap: 0; margin-top: 8px; }
+      .seg button { flex: 1; border-radius: 0; }
+      .seg button:first-child { border-radius: 10px 0 0 10px; }
+      .seg button:last-child { border-radius: 0 10px 10px 0; }
+      .seg button.on { border-color: var(--ok); color: var(--ok); }
+      .watch-btn { width: 100%; margin-top: 8px; border-color: rgba(111, 211, 160, .45); color: var(--ok); }
       @media (max-width: 900px) {
         .app { grid-template-columns: 1fr; }
         .view { min-height: 56vw; }
@@ -162,6 +168,14 @@
           <h2>学会的动作</h2>
           <div class="skills" id="skillList"></div>
           <button id="skillPlay" style="width:100%">播放</button>
+          <div style="margin-top:14px">
+            <input id="watchName" maxlength="32" placeholder="新动作名称" style="width:100%" />
+            <div class="seg">
+              <button id="modeHand" class="on">看手（挥手）</button>
+              <button id="modeArm">看手臂</button>
+            </div>
+            <button class="watch-btn" id="watchStart">看我做</button>
+          </div>
           <details id="teachBox">
             <summary>手把手教一个新动作</summary>
             <input id="skillName" maxlength="32" placeholder="动作名称，例如 挥手" style="width:100%" />
@@ -308,6 +322,46 @@
         if (!name || !window.confirm(`播放“${name}”？机械臂会先慢慢移动到动作起点。`)) return;
         teachMsg.textContent = `正在播放“${name}”…`;
         callSkill(`/api/skills/${encodeURIComponent(name)}/play`, { speed: 1.0 });
+      });
+
+      // Watch me: the service runs the perception program; the arm stays still.
+      let watchMode = "hand";
+      let watchTimer = null;
+      for (const [id, mode] of [["modeHand", "hand"], ["modeArm", "arm"]]) {
+        $(id).addEventListener("click", () => {
+          watchMode = mode;
+          $("modeHand").classList.toggle("on", mode === "hand");
+          $("modeArm").classList.toggle("on", mode === "arm");
+        });
+      }
+      async function pollWatch() {
+        try {
+          const state = await (await fetch("/api/skills/watch", { cache: "no-store" })).json();
+          const last = state.lines[state.lines.length - 1];
+          if (state.running) {
+            teachMsg.textContent = last || "准备中…";
+            return;
+          }
+          clearInterval(watchTimer);
+          watchTimer = null;
+          $("watchStart").disabled = false;
+          teachMsg.textContent = state.result || last || "观察结束";
+          if (state.result && state.result.startsWith("看会了")) selected = state.name;
+          skills = [];
+          refreshSkills();
+        } catch {}
+      }
+      $("watchStart").addEventListener("click", async () => {
+        const name = $("watchName").value.trim();
+        if (!name) { teachMsg.textContent = "请先输入新动作名称"; return; }
+        const hint = watchMode === "arm"
+          ? "请站到约 2 米外，肩、肘、手腕都留在画面里。"
+          : "请把手放在画面里。";
+        const ok = await callSkill("/api/skills/watch", { name, mode: watchMode });
+        if (!ok) return;
+        teachMsg.textContent = hint;
+        $("watchStart").disabled = true;
+        watchTimer = setInterval(pollWatch, 400);
       });
 
       renderSkills();

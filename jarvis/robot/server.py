@@ -19,7 +19,8 @@ from .camera import CameraError, CameraService
 from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
-from .skills import SkillStore, SkillTeacher
+from .skills import SkillStore, SkillTeacher, clean_name
+from .watcher import WatchRunner
 
 LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class Runtime:
     arm: ArmController
     agent: QwenRobotAgent | None = None
     teacher: SkillTeacher | None = None
+    watcher: WatchRunner | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
     servo_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -70,6 +72,11 @@ class WatchedArmMotion(BaseModel):
     samples: list[WatchedArmSample] = Field(min_length=1, max_length=600)
 
 
+class WatchRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=32)
+    mode: Literal["hand", "arm"] = "hand"
+
+
 class SkillPlay(BaseModel):
     speed: float = Field(default=0.5, ge=0.1, le=1.0)
 
@@ -84,6 +91,7 @@ def build_runtime(settings: Settings) -> Runtime:
     arm = ArmController(settings.robot)
     runtime = Runtime(settings=settings, camera=camera, arm=arm)
     runtime.teacher = SkillTeacher(arm, SkillStore(settings.robot.skills_file))
+    runtime.watcher = WatchRunner(settings.root)
 
     try:
         camera.start()
@@ -122,6 +130,7 @@ async def lifespan(app: FastAPI):
     runtime = await asyncio.to_thread(build_runtime, settings)
     app.state.runtime = runtime
     yield
+    runtime.watcher.stop()
     await asyncio.to_thread(runtime.camera.stop)
     if runtime.arm.status()["connected"]:
         await asyncio.to_thread(runtime.arm.disconnect)
@@ -407,6 +416,26 @@ async def imitate_arm(request: Request, body: WatchedArmMotion) -> dict:
             body.side,
             body.mirror,
         )
+
+
+@app.get("/api/skills/watch")
+async def watch_status(request: Request) -> dict:
+    return runtime_from_request(request).watcher.status()
+
+
+@app.post("/api/skills/watch")
+async def watch_start(request: Request, body: WatchRequest) -> dict:
+    """Start watching the operator (hand or arm) and save a skill. No motion."""
+    runtime = runtime_from_request(request)
+    if runtime.teacher.teaching:
+        raise HTTPException(status_code=409, detail="示教中不能同时观察。")
+    if runtime.arm.status().get("smooth_tracking"):
+        raise HTTPException(status_code=409, detail="跟踪还在运行，摄像头会动。请先停止跟踪。")
+    try:
+        name = clean_name(body.name)
+        return runtime.watcher.start(name, body.mode)
+    except RobotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/skills/{skill_name}/play")
