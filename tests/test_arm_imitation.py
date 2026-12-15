@@ -196,3 +196,16 @@ def test_persistent_fast_jump_is_accepted_not_latched() -> None:
     samples = relative_arm_samples(obs)
     assert len(samples) >= 12
     assert samples[-1]["dwrist"] == pytest.approx(80.0)
+
+
+def test_turned_motion_rolls_camera_aside_and_holds_wrist_straight() -> None:
+    clamp = lambda j, v: max(-100.0, min(100.0, v))
+    base = base_pose()
+    base["wrist_roll"] = 100.0
+    base["wrist_flex"] = 48.0
+    gains = ArmGains(wrist_flex_straight=10.0)
+    frames = retarget_arm(swing(), base, lambda j, d: d, clamp, turn_deg=-90.0, gains=gains)
+    turned = [f for f in frames if f["shoulder_pan"] == pytest.approx(-90.0)]
+    assert all(f["wrist_roll"] == pytest.approx(10.0) for f in turned)
+    assert all(f["wrist_flex"] == pytest.approx(10.0) for f in turned)
+    assert frames[-1]["wrist_roll"] == 100.0 and frames[-1]["wrist_flex"] == 48.0

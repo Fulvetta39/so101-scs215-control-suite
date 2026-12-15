@@ -182,6 +182,12 @@ class ArmGains:
     # servo against its end stop draws stall current, and with several joints
     # moving at once that pulled servo 1 into an input-voltage fault.
     lift_stop_margin_deg: float = 4.0
+    # While turned: roll the gripper so the camera under it faces sideways and
+    # cannot hit the upper arm when the elbow folds forward, and hold the
+    # wrist straight (it reads as a forearm extension, like a person's hand).
+    turned_roll_deg: float = -90.0
+    follow_wrist: bool = False
+    wrist_flex_straight: float | None = None  # robot units; None = keep the start value
 
 
 @dataclass(frozen=True)
@@ -226,6 +232,12 @@ def retarget_arm(
     turned["shoulder_pan"] = clamp_position("shoulder_pan", base_pose["shoulder_pan"] + to_units("shoulder_pan", turn_deg))
     lift_floor = clamp_position("shoulder_lift", -1e9) + to_units("shoulder_lift", gains.lift_stop_margin_deg)
     turned["shoulder_lift"] = max(turned["shoulder_lift"], lift_floor)
+    if turn_deg:
+        turned["wrist_roll"] = clamp_position(
+            "wrist_roll", base_pose["wrist_roll"] + to_units("wrist_roll", gains.turned_roll_deg)
+        )
+        if gains.wrist_flex_straight is not None:
+            turned["wrist_flex"] = clamp_position("wrist_flex", gains.wrist_flex_straight)
     frames = []
     for s in resample_arm(samples, rate_hz):
         offsets = {
@@ -234,6 +246,8 @@ def retarget_arm(
             )
             for joint, field, sign, limit in ARM_JOINTS
         }
+        if not gains.follow_wrist:
+            offsets["wrist_flex"] = 0.0
         frame = {}
         for joint in JOINTS:
             value = turned[joint]
