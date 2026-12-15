@@ -187,7 +187,8 @@ class ArmGains:
     # wrist straight (it reads as a forearm extension, like a person's hand).
     turned_roll_deg: float = -90.0
     follow_wrist: bool = False
-    wrist_flex_straight: float | None = None  # robot units; None = keep the start value
+    # Set on the real arm 2026-12-15 by eye (wrist in line with the forearm).
+    wrist_flex_straight: float | None = 11.6  # robot units; None = keep the start value
 
 
 @dataclass(frozen=True)
