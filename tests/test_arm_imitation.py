@@ -129,7 +129,7 @@ def test_mirror_turn_ramps_base_out_and_back() -> None:
     assert pans[0] == 0.0 and pans[-1] == 0.0
     assert min(pans) == pytest.approx(-90.0)
     # Eased ramp: no single step bigger than a 2 s smoothstep allows.
-    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 120 * 1.6
+    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 180 * 1.6
     # The arm motion itself happens while turned.
     turned = [f for f in frames if f["shoulder_pan"] == pytest.approx(-90.0)]
     assert max(f["shoulder_lift"] for f in turned) > 20.0
@@ -175,3 +175,16 @@ def test_pick_side_prefers_the_arm_that_moves() -> None:
     assert pick_side({"right": moving, "left": still}, 30) == "right"
     # An arm seen in too few frames is not chosen even if it "moved".
     assert pick_side({"right": still, "left": moving[:5]}, 30) == "right"
+
+
+def test_motion_stays_off_the_lift_stop() -> None:
+    clamp = lambda j, v: max(-100.0, min(100.0, v))
+    base = base_pose()
+    base["shoulder_lift"] = -100.0  # parked on the lower stop
+    down = [ArmSample(i / 30, -20.0 * math.sin(math.pi * i / 60), 15.0 * math.sin(2 * math.pi * i / 30), 0.0)
+            for i in range(60)]
+    frames = retarget_arm(down, base, lambda j, d: d, clamp, turn_deg=-90.0)
+    middle = frames[1:-1]
+    moving = [f for f in middle if f["shoulder_pan"] == pytest.approx(-90.0)]
+    assert moving and min(f["shoulder_lift"] for f in moving) >= -100.0 + ArmGains().lift_stop_margin_deg - 1e-9
+    assert frames[-1]["shoulder_lift"] == -100.0

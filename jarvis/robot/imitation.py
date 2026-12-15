@@ -177,7 +177,11 @@ class ArmGains:
     # come out front-to-back. Turning the base this far first puts the plane
     # across the operator's view, like a mirror image of their arm.
     mirror_turn_deg: float = 90.0
-    turn_seconds: float = 4.0
+    turn_seconds: float = 6.0
+    # Keep the motion this far above the shoulder_lift lower stop: holding a
+    # servo against its end stop draws stall current, and with several joints
+    # moving at once that pulled servo 1 into an input-voltage fault.
+    lift_stop_margin_deg: float = 4.0
 
 
 @dataclass(frozen=True)
@@ -220,6 +224,8 @@ def retarget_arm(
     start = {joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS}
     turned = dict(start)
     turned["shoulder_pan"] = clamp_position("shoulder_pan", base_pose["shoulder_pan"] + to_units("shoulder_pan", turn_deg))
+    lift_floor = clamp_position("shoulder_lift", -1e9) + to_units("shoulder_lift", gains.lift_stop_margin_deg)
+    turned["shoulder_lift"] = max(turned["shoulder_lift"], lift_floor)
     frames = []
     for s in resample_arm(samples, rate_hz):
         offsets = {
@@ -234,11 +240,12 @@ def retarget_arm(
             if joint in offsets:
                 value += to_units(joint, offsets[joint])
             frame[joint] = clamp_position(joint, value)
+        frame["shoulder_lift"] = max(frame["shoulder_lift"], lift_floor)
         frames.append(frame)
     frames = trim_idle(smooth_frames(frames))
     if len(frames) < 5:
         raise RobotError("几乎没有看到手臂在动，没有学到动作。")
-    if turn_deg:
+    if turn_deg or frames[0] != start:
         ramp = max(2, int(round(gains.turn_seconds * rate_hz)))
         frames = _ramp(start, frames[0], ramp) + frames + _ramp(frames[-1], start, ramp)[1:]
     frames.append(start)
