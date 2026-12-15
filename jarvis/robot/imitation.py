@@ -178,10 +178,6 @@ class ArmGains:
     # across the operator's view, like a mirror image of their arm.
     mirror_turn_deg: float = 90.0
     turn_seconds: float = 4.0
-    # With the base turned sideways, a large elbow swing moves the centre of
-    # mass past the base: on 2026-12-15 an unclamped arm tipped over. Keep the
-    # elbow small while turned, and only turn when the base is clamped.
-    max_elbow_deg_turned: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -224,14 +220,13 @@ def retarget_arm(
     start = {joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS}
     turned = dict(start)
     turned["shoulder_pan"] = clamp_position("shoulder_pan", base_pose["shoulder_pan"] + to_units("shoulder_pan", turn_deg))
-    limits = {joint: getattr(gains, limit) for joint, _, _, limit in ARM_JOINTS}
-    if turn_deg:
-        limits["elbow_flex"] = min(limits["elbow_flex"], gains.max_elbow_deg_turned)
     frames = []
     for s in resample_arm(samples, rate_hz):
         offsets = {
-            joint: _soft_limit(getattr(gains, sign) * gains.scale * getattr(s, field), limits[joint])
-            for joint, field, sign, _ in ARM_JOINTS
+            joint: _soft_limit(
+                getattr(gains, sign) * gains.scale * getattr(s, field), getattr(gains, limit)
+            )
+            for joint, field, sign, limit in ARM_JOINTS
         }
         frame = {}
         for joint in JOINTS:

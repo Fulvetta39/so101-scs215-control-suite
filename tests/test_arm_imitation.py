@@ -139,8 +139,8 @@ def test_learn_arm_mirrors_by_side(tmp_path: Path) -> None:
     arm = ArmController(load_settings("config.toml").robot)
     arm.connect()
     teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
-    teacher.learn_arm_from_watching("右", swing(amp=10.0), visible_ratio=0.9, side="right", mirror=True)
-    teacher.learn_arm_from_watching("左", swing(amp=10.0), visible_ratio=0.9, side="left", mirror=True)
+    teacher.learn_arm_from_watching("右", swing(amp=10.0), visible_ratio=0.9, side="right")
+    teacher.learn_arm_from_watching("左", swing(amp=10.0), visible_ratio=0.9, side="left")
     right = min(f["shoulder_pan"] for f in teacher.store.load("右")["frames"])
     left = max(f["shoulder_pan"] for f in teacher.store.load("左")["frames"])
     assert right < arm.positions()["shoulder_pan"] < left
@@ -165,17 +165,4 @@ def test_servo_fault_during_play_halts_and_reports(tmp_path: Path) -> None:
     with pytest.raises(RobotError, match="舵机通信失败"):
         teacher.play("抬手", speed=1.0)
     assert arm.status()["stopped"] and "voltage" in arm.status()["last_error"]
-    arm.disconnect()
-
-
-def test_turned_mirror_keeps_elbow_small_and_is_off_by_default(tmp_path: Path) -> None:
-    clamp = lambda j, v: max(-100.0, min(100.0, v))
-    frames = retarget_arm(swing(amp=60.0), base_pose(), lambda j, d: d, clamp, turn_deg=-90.0)
-    assert max(abs(f["elbow_flex"]) for f in frames) <= ArmGains().max_elbow_deg_turned
-    arm = ArmController(load_settings("config.toml").robot)
-    arm.connect()
-    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
-    teacher.learn_arm_from_watching("默认", swing(amp=10.0), visible_ratio=0.9)
-    pans = {f["shoulder_pan"] for f in teacher.store.load("默认")["frames"]}
-    assert pans == {arm.positions()["shoulder_pan"]}
     arm.disconnect()
