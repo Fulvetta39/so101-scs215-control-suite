@@ -104,6 +104,22 @@ def relative_arm_samples(observations: Sequence[tuple[float, tuple[float, float,
     return samples
 
 
+def motion_amount(observations: Sequence[tuple[float, tuple[float, float, float]]]) -> float:
+    """Total joint motion of one arm (degrees), glitches dropped."""
+    samples = relative_arm_samples(observations)
+    if not samples:
+        return 0.0
+    return sum(
+        max(s[k] for s in samples) - min(s[k] for s in samples) for k in ("dshoulder", "delbow", "dwrist")
+    )
+
+
+def pick_side(tracks: dict, frames: int, min_ratio: float = 0.5) -> str:
+    """The arm that moved most among those seen in enough frames."""
+    seen = [s for s in ("right", "left") if len(tracks[s]) >= min_ratio * max(1, frames)] or ["right", "left"]
+    return max(seen, key=lambda s: motion_amount(tracks[s]))
+
+
 def summarize_arm(samples: Sequence[dict], frames: int, ratio: float) -> dict:
     def span(key: str) -> float:
         values = [s[key] for s in samples] or [0.0]
@@ -127,7 +143,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="看手臂学动作")
     parser.add_argument("--name", required=True)
-    parser.add_argument("--side", choices=("right", "left"), default="right")
+    parser.add_argument("--side", choices=("auto", "right", "left"), default="auto")
     parser.add_argument("--camera", type=int, default=None, help="local camera index; default: robot wrist camera")
     parser.add_argument("--seconds", type=float, default=5.0)
     parser.add_argument("--countdown", type=int, default=3)
@@ -178,7 +194,8 @@ def main() -> int:
         time.sleep(1.0)
     print("开始示范", flush=True)
 
-    observations, frames = [], 0
+    tracks = {"right": [], "left": []}
+    frames = 0
     try:
         started = time.monotonic()
         while (now := time.monotonic() - started) < args.seconds:
@@ -194,21 +211,25 @@ def main() -> int:
             landmarks = result.pose_landmarks[0]
             points = [(p.x * width, p.y * height) for p in landmarks]
             visibility = [p.visibility if p.visibility is not None else 1.0 for p in landmarks]
-            angles = arm_angles(points, visibility, args.side)
-            if angles is not None:
-                observations.append((now, angles))
+            for side in tracks:
+                angles = arm_angles(points, visibility, side)
+                if angles is not None:
+                    tracks[side].append((now, angles))
     finally:
         capture.release()
         landmarker.close()
     print("示范结束", flush=True)
 
+    side = args.side if args.side != "auto" else pick_side(tracks, frames)
+    print(f"学习的手臂：{'右' if side == 'right' else '左'}臂", flush=True)
+    observations = tracks[side]
     ratio = len(observations) / max(1, frames)
     samples = relative_arm_samples(observations)
     print(json.dumps(summarize_arm(samples, frames, ratio), ensure_ascii=False))
     if args.dry_run:
         return 0
     body = json.dumps(
-        {"name": args.name, "visible_ratio": ratio, "side": args.side, "mirror": not args.no_mirror, "samples": samples}
+        {"name": args.name, "visible_ratio": ratio, "side": side, "mirror": not args.no_mirror, "samples": samples}
     ).encode()
     request = urllib.request.Request(
         f"{args.server}/api/skills/imitate-arm", data=body, headers={"Content-Type": "application/json"}

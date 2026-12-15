@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from jarvis.perception.arm_imitate import arm_angles, relative_arm_samples, summarize_arm
+from jarvis.perception.arm_imitate import arm_angles, pick_side, relative_arm_samples, summarize_arm
 from jarvis.robot.config import load_settings
 from jarvis.robot.imitation import ArmGains, ArmSample, retarget_arm
 from jarvis.robot.robot import JOINTS, ArmController, RobotError
@@ -166,3 +166,12 @@ def test_servo_fault_during_play_halts_and_reports(tmp_path: Path) -> None:
         teacher.play("抬手", speed=1.0)
     assert arm.status()["stopped"] and "voltage" in arm.status()["last_error"]
     arm.disconnect()
+
+
+def test_pick_side_prefers_the_arm_that_moves() -> None:
+    still = [(i / 30, (5.0, 10.0, 0.0)) for i in range(30)]
+    moving = [(i / 30, (5.0 + i, 10.0 + i, 0.0)) for i in range(30)]
+    assert pick_side({"right": still, "left": moving}, 30) == "left"
+    assert pick_side({"right": moving, "left": still}, 30) == "right"
+    # An arm seen in too few frames is not chosen even if it "moved".
+    assert pick_side({"right": still, "left": moving[:5]}, 30) == "right"
