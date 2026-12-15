@@ -66,7 +66,8 @@ class WatchedArmMotion(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     visible_ratio: float = Field(ge=0.0, le=1.0)
     side: Literal["right", "left"] = "right"
-    mirror: bool = True
+    # Turning the base sideways needs a clamped base (see imitation.py).
+    mirror: bool = False
     samples: list[WatchedArmSample] = Field(min_length=1, max_length=600)
 
 

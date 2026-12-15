@@ -271,7 +271,7 @@ class SkillTeacher:
         }
 
     def learn_arm_from_watching(
-        self, name: str, samples, visible_ratio: float, side: str = "right", mirror: bool = True
+        self, name: str, samples, visible_ratio: float, side: str = "right", mirror: bool = False
     ) -> dict[str, object]:
         """Save a skill retargeted from a watched arm motion (see imitation.py)."""
         from .imitation import MIN_ARM_RATIO, ArmGains, retarget_arm
