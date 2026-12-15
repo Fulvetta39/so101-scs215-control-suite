@@ -61,7 +61,8 @@ def swing(n=90, amp=40.0):
 
 
 def test_retarget_arm_maps_joints_one_to_one_with_soft_limits() -> None:
-    frames = retarget_arm(swing(), base_pose(), lambda j, d: d, lambda j, v: v)
+    plus = ArmGains(elbow_sign=1.0, wrist_sign=1.0)
+    frames = retarget_arm(swing(), base_pose(), lambda j, d: d, lambda j, v: v, gains=plus)
     lift = [f["shoulder_lift"] for f in frames]
     elbow = [f["elbow_flex"] for f in frames]
     gains = ArmGains()
@@ -69,7 +70,7 @@ def test_retarget_arm_maps_joints_one_to_one_with_soft_limits() -> None:
     assert 15.0 < max(elbow) < gains.max_elbow_deg
     assert all(f["shoulder_pan"] == 0.0 and f["wrist_roll"] == 0.0 for f in frames)
     assert frames[-1] == base_pose()
-    flipped = retarget_arm(swing(), base_pose(), lambda j, d: d, lambda j, v: v, gains=ArmGains(shoulder_sign=-1.0))
+    flipped = retarget_arm(swing(), base_pose(), lambda j, d: d, lambda j, v: v, gains=ArmGains(shoulder_sign=-1.0, elbow_sign=1.0, wrist_sign=1.0))
     assert min(f["shoulder_lift"] for f in flipped) == pytest.approx(-max(lift), rel=0.05)
 
 
@@ -113,3 +114,9 @@ def test_imitate_arm_endpoint(monkeypatch, tmp_path: Path) -> None:
         assert ok.status_code == 200, ok.text
         low = client.post("/api/skills/imitate-arm", json={"name": "x", "visible_ratio": 0.1, "samples": samples})
         assert low.status_code == 409
+
+
+def test_default_arm_signs_match_real_arm() -> None:
+    frames = retarget_arm(swing(), base_pose(), lambda j, d: d, lambda j, v: v)
+    peak = max(frames, key=lambda f: f["shoulder_lift"])
+    assert peak["shoulder_lift"] > 0 and peak["elbow_flex"] < 0

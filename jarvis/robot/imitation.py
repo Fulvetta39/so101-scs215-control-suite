@@ -155,17 +155,19 @@ def retarget(
 # Each is in degrees, + = rotating the arm outward/upward (mirrored so the left
 # and right arm read the same). SO101 joints 2, 3 and 4 bend in one vertical
 # plane, so the three angles map one-to-one onto shoulder_lift, elbow_flex and
-# wrist_flex around the current pose. The signs below must be verified on the
-# real arm with a single small step before the first replay.
+# wrist_flex around the current pose. The signs below were verified on the
+# real arm with a single small step per joint.
 
 MIN_ARM_RATIO = 0.5
 
 
 @dataclass(frozen=True)
 class ArmGains:
+    # Verified on the real arm 2026-12-15 with 8° single-joint steps: + raises
+    # shoulder_lift (upper arm up) but lowers elbow_flex and wrist_flex.
     shoulder_sign: float = 1.0
-    elbow_sign: float = 1.0
-    wrist_sign: float = 1.0
+    elbow_sign: float = -1.0
+    wrist_sign: float = -1.0
     scale: float = 1.0
     max_shoulder_deg: float = 35.0
     max_elbow_deg: float = 45.0
