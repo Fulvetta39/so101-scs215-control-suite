@@ -155,6 +155,7 @@ def main() -> int:
     parser.add_argument("--countdown", type=int, default=3)
     parser.add_argument("--server", default="http://127.0.0.1:8000")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--debug-timeline", action="store_true", help="print per-0.5 s aggregate elbow stats")
     parser.add_argument("--no-mirror", action="store_true", help="do not turn the base to face the motion plane")
     args = parser.parse_args()
 
@@ -235,6 +236,15 @@ def main() -> int:
     ratio = len(observations) / max(1, frames)
     samples = relative_arm_samples(observations)
     print(json.dumps(summarize_arm(samples, frames, ratio), ensure_ascii=False))
+    if args.debug_timeline:
+        # Aggregate only: per 0.5 s, raw elbow angle range seen vs. kept.
+        raw = [(t, a[1]) for t, a in observations]
+        kept = [(s["t"] + (observations[0][0] if observations else 0.0), s["delbow"]) for s in samples]
+        for start in [k * 0.5 for k in range(int(args.seconds * 2))]:
+            r = [v for t, v in raw if start <= t < start + 0.5]
+            k = [v for t, v in kept if start <= t < start + 0.5]
+            span = lambda xs: round(max(xs) - min(xs), 1) if xs else None
+            print(f"t={start:.1f}s seen={len(r)} raw_elbow_span={span(r)} kept={len(k)} kept_elbow_span={span(k)}")
     if args.dry_run:
         return 0
     body = json.dumps(
