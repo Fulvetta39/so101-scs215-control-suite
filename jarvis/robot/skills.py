@@ -146,6 +146,8 @@ class SkillTeacher:
         self._frames: list[dict[str, float]] = []
         self._started_s = 0.0
         self._error: str | None = None
+        # A watched motion waits here until the operator saves or discards it.
+        self._draft: dict | None = None
 
     @property
     def teaching(self) -> bool:
@@ -160,6 +162,9 @@ class SkillTeacher:
             "elapsed_s": round(time.monotonic() - self._started_s, 1) if self.teaching else 0.0,
             "error": self._error,
             "skills": self.store.names(),
+            "draft": (
+                {"kind": self._draft["kind"], "duration_s": self._draft["duration_s"]} if self._draft else None
+            ),
         }
 
     def start(self) -> dict[str, object]:
@@ -247,7 +252,7 @@ class SkillTeacher:
         self._finish_recording()
         return {"ok": True, "message": "示教已取消，未保存。"}
 
-    def learn_from_watching(self, name: str, samples, hand_ratio: float) -> dict[str, object]:
+    def learn_from_watching(self, name: str, samples, hand_ratio: float, draft: bool = False) -> dict[str, object]:
         """Save a skill retargeted from a watched hand motion (see imitation.py)."""
         from .imitation import MIN_HAND_RATIO, retarget
 
@@ -261,6 +266,8 @@ class SkillTeacher:
         arm = self.arm
         base = arm.positions()
         frames = retarget(samples, base, arm.to_units, arm.clamp_position, rate_hz=RECORD_RATE_HZ)
+        if draft:
+            return self._keep_draft(frames, "hand")
         skill = self.store.save(skill_name, frames, RECORD_RATE_HZ)
         return {
             "ok": True,
@@ -271,7 +278,13 @@ class SkillTeacher:
         }
 
     def learn_arm_from_watching(
-        self, name: str, samples, visible_ratio: float, side: str = "right", mirror: bool = True
+        self,
+        name: str,
+        samples,
+        visible_ratio: float,
+        side: str = "right",
+        mirror: bool = True,
+        draft: bool = False,
     ) -> dict[str, object]:
         """Save a skill retargeted from a watched arm motion (see imitation.py)."""
         from .imitation import MIN_ARM_RATIO, ArmGains, retarget_arm
@@ -293,6 +306,8 @@ class SkillTeacher:
         frames = retarget_arm(
             samples, base, arm.to_units, arm.clamp_position, rate_hz=RECORD_RATE_HZ, turn_deg=turn
         )
+        if draft:
+            return self._keep_draft(frames, "arm")
         skill = self.store.save(skill_name, frames, RECORD_RATE_HZ)
         return {
             "ok": True,
@@ -302,13 +317,45 @@ class SkillTeacher:
             "duration_s": skill["duration_s"],
         }
 
-    def play(self, name: str, speed: float = 1.0) -> dict[str, object]:
+    def _keep_draft(self, frames: list[dict[str, float]], kind: str) -> dict[str, object]:
+        duration = round(len(frames) / RECORD_RATE_HZ, 2)
+        self._draft = {
+            "kind": kind,
+            "rate_hz": RECORD_RATE_HZ,
+            "duration_s": duration,
+            "frames": [{j: float(f[j]) for j in JOINTS} for f in frames],
+        }
+        what = "手臂动作" if kind == "arm" else "手的动作"
+        return {"ok": True, "message": f"录好了{what}，时长 {duration} 秒，还没保存。", "kind": kind, "duration_s": duration}
+
+    def _require_draft(self) -> dict:
+        if self._draft is None:
+            raise RobotError("还没有录好的新动作。")
+        return self._draft
+
+    def play_draft(self, speed: float = 1.0) -> dict[str, object]:
+        return self.play("新动作", speed, _skill=self._require_draft())
+
+    def save_draft(self, name: str) -> dict[str, object]:
+        draft = self._require_draft()
+        skill_name = clean_name(name)
+        if skill_name in self.store.names():
+            raise RobotError(f"动作库里已经有“{skill_name}”，换个名字吧。")
+        skill = self.store.save(skill_name, draft["frames"], draft["rate_hz"])
+        self._draft = None
+        return {"ok": True, "message": f"已存入动作库：“{skill_name}”。", "name": skill_name, "duration_s": skill["duration_s"]}
+
+    def discard_draft(self) -> dict[str, object]:
+        self._draft = None
+        return {"ok": True, "message": "已丢弃这次录制。"}
+
+    def play(self, name: str, speed: float = 1.0, *, _skill: dict | None = None) -> dict[str, object]:
         if self.teaching:
             raise RobotError("示教中不能回放。")
         speed = float(speed)
         if not math.isfinite(speed) or not 0.1 <= speed <= 1.0:
             raise RobotError("回放速度必须在 0.1 到 1.0 之间。")
-        skill = self.store.load(name)
+        skill = _skill if _skill is not None else self.store.load(name)
         arm = self.arm
         frames = [{j: arm.clamp_position(j, f[j]) for j in JOINTS} for f in skill["frames"]]
         rate = float(skill.get("rate_hz", RECORD_RATE_HZ))

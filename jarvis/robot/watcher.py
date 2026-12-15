@@ -20,6 +20,7 @@ from typing import Callable, Sequence
 from .robot import RobotError
 
 MODES = {
+    "auto": "jarvis.perception.watch",
     "hand": "jarvis.perception.imitate",
     "arm": "jarvis.perception.arm_imitate",
 }
@@ -53,6 +54,8 @@ class WatchRunner:
         python = find_perception_python(self.root)
         if python is None:
             raise RobotError("找不到 .venv_perception，无法运行看示范学动作。")
+        if mode == "auto":
+            return [str(python), "-m", MODES[mode], "--countdown", "3"]
         return [str(python), "-m", MODES[mode], "--name", name, "--countdown", "3"]
 
     @property
@@ -89,7 +92,7 @@ class WatchRunner:
             if not line or line.startswith(NOISE_PREFIXES) or line.startswith(("File ", "^")):
                 continue
             self._lines.append(line)
-            if line.startswith(("看会了", "保存失败")) or "请先停止跟踪" in line:
+            if line.startswith(("看会了", "保存失败", "录好了", "录制失败")) or "请先停止跟踪" in line:
                 self._result = line
         process.wait()
         if self._result is None and process.returncode not in (0, None):

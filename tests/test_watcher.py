@@ -69,3 +69,41 @@ def test_watch_endpoint(monkeypatch, tmp_path: Path) -> None:
         assert state["result"].startswith("看会了")
         bad = client.post("/api/skills/watch", json={"name": "x", "mode": "dance"})
         assert bad.status_code == 422
+
+
+def test_choose_kind_prefers_moving_arm_then_hand() -> None:
+    from jarvis.perception.watch import choose_kind
+
+    assert choose_kind(100, arm_seen=90, arm_motion=60.0, hand_seen=90) == "arm"
+    assert choose_kind(100, arm_seen=90, arm_motion=5.0, hand_seen=80) == "hand"
+    assert choose_kind(100, arm_seen=10, arm_motion=90.0, hand_seen=50) == "hand"
+    assert choose_kind(100, arm_seen=70, arm_motion=5.0, hand_seen=10) == "arm"
+    assert choose_kind(100, arm_seen=10, arm_motion=0.0, hand_seen=10) is None
+
+
+def test_draft_play_save_discard(tmp_path: Path) -> None:
+    import math
+
+    from jarvis.robot.config import load_settings
+    from jarvis.robot.imitation import HandSample
+    from jarvis.robot.robot import ArmController
+    from jarvis.robot.skills import SkillStore, SkillTeacher
+
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    wave = [HandSample(i / 30, 0.05 * math.sin(2 * math.pi * i / 30), 0.0, 0.0) for i in range(90)]
+    with pytest.raises(RobotError, match="还没有"):
+        teacher.play_draft()
+    result = teacher.learn_from_watching("新动作", wave, 0.9, draft=True)
+    assert "还没保存" in result["message"] and teacher.store.names() == []
+    assert teacher.status()["draft"]["kind"] == "hand"
+    assert teacher.play_draft(1.0)["ok"]
+    teacher.save_draft("挥手")
+    assert teacher.store.names() == ["挥手"] and teacher.status()["draft"] is None
+    teacher.learn_from_watching("新动作", wave, 0.9, draft=True)
+    with pytest.raises(RobotError, match="已经有"):
+        teacher.save_draft("挥手")
+    teacher.discard_draft()
+    assert teacher.status()["draft"] is None
+    arm.disconnect()

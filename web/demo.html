@@ -116,11 +116,7 @@
       details[open] summary { margin-bottom: 8px; }
       .msg { min-height: 20px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
       .teaching { border-color: var(--warn); }
-      .seg { display: flex; gap: 0; margin-top: 8px; }
-      .seg button { flex: 1; border-radius: 0; }
-      .seg button:first-child { border-radius: 10px 0 0 10px; }
-      .seg button:last-child { border-radius: 0 10px 10px 0; }
-      .seg button.on { border-color: var(--ok); color: var(--ok); }
+      [hidden] { display: none !important; }
       .watch-btn { width: 100%; margin-top: 8px; border-color: rgba(111, 211, 160, .45); color: var(--ok); }
       @media (max-width: 900px) {
         .app { grid-template-columns: 1fr; }
@@ -165,26 +161,20 @@
         </div>
 
         <div class="card" id="skillCard">
-          <h2>学会的动作</h2>
+          <h2>动作库</h2>
           <div class="skills" id="skillList"></div>
-          <button id="skillPlay" style="width:100%">播放</button>
-          <div style="margin-top:14px">
-            <input id="watchName" maxlength="32" placeholder="新动作名称" style="width:100%" />
-            <div class="seg">
-              <button id="modeHand" class="on">看手（挥手）</button>
-              <button id="modeArm">看手臂</button>
-            </div>
-            <button class="watch-btn" id="watchStart">看我做</button>
+          <div id="savedPanel" hidden>
+            <button class="watch-btn" id="skillPlay">播放</button>
           </div>
-          <details id="teachBox">
-            <summary>手把手教一个新动作</summary>
-            <input id="skillName" maxlength="32" placeholder="动作名称，例如 挥手" style="width:100%" />
-            <div class="row">
-              <button id="teachStart">开始（卸力）</button>
-              <button id="teachSave" disabled>保存</button>
-              <button id="teachCancel" disabled>取消</button>
+          <div id="newPanel" hidden>
+            <input id="newName" maxlength="32" placeholder="给新动作起个名字" style="width:100%" />
+            <button class="watch-btn" id="recordBtn">录制</button>
+            <div class="row" id="draftRow" hidden>
+              <button id="draftPlay">播放</button>
+              <button id="draftSave">存储</button>
+              <button id="draftRedo">重录</button>
             </div>
-          </details>
+          </div>
           <p class="msg" id="teachMsg"></p>
         </div>
       </aside>
@@ -258,113 +248,105 @@
         else alert("恢复失败，请查看服务状态。");
       });
 
-      // Skills
-      const teachMsg = $("teachMsg");
-      let selected = "";
+      // Action library: saved skills plus "新建". Recording makes a draft that
+      // is only stored when the operator presses 存储.
+      const msg = $("teachMsg");
+      const NEW = "__new__";
+      let selected = NEW;
       let skills = [];
-      async function callSkill(url, body) {
+      let draft = null;
+      let busy = false;
+      let watchTimer = null;
+      async function post(url, body) {
         const response = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: body ? JSON.stringify(body) : undefined,
         });
         const data = await response.json().catch(() => ({}));
-        teachMsg.textContent = response.ok ? (data.message || "完成") : (data.detail || "操作失败");
-        refreshSkills();
+        msg.textContent = response.ok ? (data.message || "完成") : (data.detail || "操作失败");
         refreshStatus();
         return response.ok;
       }
-      function renderSkills() {
-        const list = $("skillList");
-        if (!skills.length) {
-          list.innerHTML = '<span class="empty">还没有学会动作</span>';
-          return;
-        }
-        if (!skills.includes(selected)) selected = skills[0];
-        list.replaceChildren(...skills.map((name) => {
+      function render() {
+        const chips = skills.map((name) => [name, name]);
+        chips.push([NEW, "＋ 新建"]);
+        if (selected !== NEW && !skills.includes(selected)) selected = NEW;
+        $("skillList").replaceChildren(...chips.map(([key, label]) => {
           const chip = document.createElement("button");
-          chip.className = `skill${name === selected ? " sel" : ""}`;
-          chip.textContent = name;
-          chip.addEventListener("click", () => { selected = name; renderSkills(); });
+          chip.className = `skill${key === selected ? " sel" : ""}`;
+          chip.textContent = label;
+          chip.addEventListener("click", () => { selected = key; msg.textContent = ""; render(); });
           return chip;
         }));
+        $("savedPanel").hidden = selected === NEW;
+        $("newPanel").hidden = selected !== NEW;
+        $("recordBtn").hidden = !!draft;
+        $("draftRow").hidden = !draft;
+        for (const id of ["skillPlay", "recordBtn", "draftPlay", "draftSave", "draftRedo"]) $(id).disabled = busy;
       }
       async function refreshSkills() {
         try {
           const state = await (await fetch("/api/skills", { cache: "no-store" })).json();
-          $("skillCard").classList.toggle("teaching", state.teaching);
-          $("teachStart").disabled = state.teaching;
-          $("teachSave").disabled = !state.teaching;
-          $("teachCancel").disabled = !state.teaching;
-          $("skillPlay").disabled = state.teaching || !state.skills.length;
-          if (state.teaching) {
-            $("teachBox").open = true;
-            teachMsg.textContent = `示教中：已记录 ${state.elapsed_s} 秒，请扶住机械臂`;
-          } else if (state.error) teachMsg.textContent = state.error;
-          if (state.skills.join("\n") !== skills.join("\n")) {
-            skills = state.skills;
-            renderSkills();
-          }
+          const changed = state.skills.join("\n") !== skills.join("\n") || !!state.draft !== !!draft;
+          skills = state.skills;
+          draft = state.draft;
+          if (changed) render();
         } catch {}
       }
-      $("teachStart").addEventListener("click", () => {
-        if (!window.confirm("开始示教会卸力，机械臂可能下落。请先用手扶住，再确认。")) return;
-        callSkill("/api/skills/teach/start");
+      $("skillPlay").addEventListener("click", async () => {
+        if (!window.confirm(`播放“${selected}”？机械臂会先慢慢移动到动作起点。`)) return;
+        busy = true; render();
+        msg.textContent = `正在播放“${selected}”…`;
+        await post(`/api/skills/${encodeURIComponent(selected)}/play`, { speed: 1.0 });
+        busy = false; render();
       });
-      $("teachSave").addEventListener("click", () => {
-        const name = $("skillName").value.trim();
-        if (!name) { teachMsg.textContent = "请先输入动作名称"; return; }
-        callSkill("/api/skills/teach/stop", { name });
-      });
-      $("teachCancel").addEventListener("click", () => callSkill("/api/skills/teach/cancel"));
-      $("skillPlay").addEventListener("click", () => {
-        const name = selected;
-        if (!name || !window.confirm(`播放“${name}”？机械臂会先慢慢移动到动作起点。`)) return;
-        teachMsg.textContent = `正在播放“${name}”…`;
-        callSkill(`/api/skills/${encodeURIComponent(name)}/play`, { speed: 1.0 });
-      });
-
-      // Watch me: the service runs the perception program; the arm stays still.
-      let watchMode = "hand";
-      let watchTimer = null;
-      for (const [id, mode] of [["modeHand", "hand"], ["modeArm", "arm"]]) {
-        $(id).addEventListener("click", () => {
-          watchMode = mode;
-          $("modeHand").classList.toggle("on", mode === "hand");
-          $("modeArm").classList.toggle("on", mode === "arm");
-        });
-      }
       async function pollWatch() {
         try {
           const state = await (await fetch("/api/skills/watch", { cache: "no-store" })).json();
           const last = state.lines[state.lines.length - 1];
-          if (state.running) {
-            teachMsg.textContent = last || "准备中…";
-            return;
-          }
+          if (state.running) { msg.textContent = last || "准备中…"; return; }
           clearInterval(watchTimer);
           watchTimer = null;
-          $("watchStart").disabled = false;
-          teachMsg.textContent = state.result || last || "观察结束";
-          if (state.result && state.result.startsWith("看会了")) selected = state.name;
-          skills = [];
-          refreshSkills();
+          busy = false;
+          msg.textContent = state.result || last || "录制结束";
+          await refreshSkills();
+          render();
         } catch {}
       }
-      $("watchStart").addEventListener("click", async () => {
-        const name = $("watchName").value.trim();
-        if (!name) { teachMsg.textContent = "请先输入新动作名称"; return; }
-        const hint = watchMode === "arm"
-          ? "请站到约 2 米外，肩、肘、手腕都留在画面里。"
-          : "请把手放在画面里。";
-        const ok = await callSkill("/api/skills/watch", { name, mode: watchMode });
-        if (!ok) return;
-        teachMsg.textContent = hint;
-        $("watchStart").disabled = true;
+      async function record() {
+        busy = true; render();
+        const ok = await post("/api/skills/watch", { mode: "auto" });
+        if (!ok) { busy = false; render(); return; }
+        msg.textContent = "3 秒后开始录 5 秒，请站进画面做动作（手或整条手臂都可以）。";
         watchTimer = setInterval(pollWatch, 400);
+      }
+      $("recordBtn").addEventListener("click", record);
+      $("draftRedo").addEventListener("click", async () => {
+        await post("/api/skills/draft/discard");
+        draft = null;
+        record();
+      });
+      $("draftPlay").addEventListener("click", async () => {
+        if (!window.confirm("播放刚录的动作？机械臂会先慢慢移动到动作起点。")) return;
+        busy = true; render();
+        msg.textContent = "正在播放刚录的动作…";
+        await post("/api/skills/draft/play", { speed: 1.0 });
+        busy = false; render();
+      });
+      $("draftSave").addEventListener("click", async () => {
+        const name = $("newName").value.trim();
+        if (!name) { msg.textContent = "请先给新动作起个名字"; $("newName").focus(); return; }
+        if (await post("/api/skills/draft/save", { name })) {
+          $("newName").value = "";
+          draft = null;
+          selected = name;
+          await refreshSkills();
+          render();
+        }
       });
 
-      renderSkills();
+      render();
       refreshStatus();
       refreshSkills();
       refreshVision();

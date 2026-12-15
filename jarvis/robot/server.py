@@ -54,6 +54,7 @@ class WatchedSample(BaseModel):
 class WatchedMotion(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     hand_ratio: float = Field(ge=0.0, le=1.0)
+    draft: bool = False
     samples: list[WatchedSample] = Field(min_length=1, max_length=600)
 
 
@@ -69,12 +70,13 @@ class WatchedArmMotion(BaseModel):
     visible_ratio: float = Field(ge=0.0, le=1.0)
     side: Literal["right", "left"] = "right"
     mirror: bool = True
+    draft: bool = False
     samples: list[WatchedArmSample] = Field(min_length=1, max_length=600)
 
 
 class WatchRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=32)
-    mode: Literal["hand", "arm"] = "hand"
+    name: str = Field(default="新动作", min_length=1, max_length=32)
+    mode: Literal["auto", "hand", "arm"] = "auto"
 
 
 class SkillPlay(BaseModel):
@@ -396,7 +398,7 @@ async def imitate(request: Request, body: WatchedMotion) -> dict:
     samples = [HandSample(s.t, s.dx, s.dy, s.droll) for s in body.samples]
     async with runtime.servo_lock:
         return await _skill_call(
-            runtime.teacher.learn_from_watching, body.name, samples, body.hand_ratio
+            runtime.teacher.learn_from_watching, body.name, samples, body.hand_ratio, body.draft
         )
 
 
@@ -415,7 +417,26 @@ async def imitate_arm(request: Request, body: WatchedArmMotion) -> dict:
             body.visible_ratio,
             body.side,
             body.mirror,
+            body.draft,
         )
+
+
+@app.post("/api/skills/draft/play")
+async def draft_play(request: Request, body: SkillPlay | None = None) -> dict:
+    runtime = runtime_from_request(request)
+    speed = body.speed if body else 1.0
+    async with runtime.servo_lock:
+        return await _skill_call(runtime.teacher.play_draft, speed)
+
+
+@app.post("/api/skills/draft/save")
+async def draft_save(request: Request, body: SkillName) -> dict:
+    return await _skill_call(runtime_from_request(request).teacher.save_draft, body.name)
+
+
+@app.post("/api/skills/draft/discard")
+async def draft_discard(request: Request) -> dict:
+    return await _skill_call(runtime_from_request(request).teacher.discard_draft)
 
 
 @app.get("/api/skills/watch")
