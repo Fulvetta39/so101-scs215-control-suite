@@ -188,3 +188,11 @@ def test_motion_stays_off_the_lift_stop() -> None:
     moving = [f for f in middle if f["shoulder_pan"] == pytest.approx(-90.0)]
     assert moving and min(f["shoulder_lift"] for f in moving) >= -100.0 + ArmGains().lift_stop_margin_deg - 1e-9
     assert frames[-1]["shoulder_lift"] == -100.0
+
+
+def test_persistent_fast_jump_is_accepted_not_latched() -> None:
+    obs = [(i / 30, (0.0, 0.0, 0.0)) for i in range(5)]
+    obs += [(0.2 + i / 30, (0.0, 0.0, 80.0)) for i in range(10)]  # fast real flick
+    samples = relative_arm_samples(obs)
+    assert len(samples) >= 12
+    assert samples[-1]["dwrist"] == pytest.approx(80.0)

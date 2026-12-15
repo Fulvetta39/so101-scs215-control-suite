@@ -38,6 +38,7 @@ SIDES = {
 }
 MIN_VISIBILITY = 0.5
 MAX_ANGLE_STEP_DEG = 60.0  # per frame; more is a detection glitch
+MAX_REJECTED_IN_ROW = 2
 
 Point = tuple[float, float]
 
@@ -93,10 +94,15 @@ def relative_arm_samples(observations: Sequence[tuple[float, tuple[float, float,
     previous = first
     totals = [0.0, 0.0, 0.0]
     samples = [{"t": 0.0, "dshoulder": 0.0, "delbow": 0.0, "dwrist": 0.0}]
+    rejected = 0
     for t, angles in observations[1:]:
         steps = [_wrap(a - p) for a, p in zip(angles, previous)]
-        if any(abs(s) > MAX_ANGLE_STEP_DEG for s in steps):
+        if any(abs(s) > MAX_ANGLE_STEP_DEG for s in steps) and rejected < MAX_REJECTED_IN_ROW:
+            # A one-off detection glitch is skipped; a jump that persists for
+            # several frames is a real fast motion and is accepted.
+            rejected += 1
             continue
+        rejected = 0
         previous = angles
         totals = [total + step for total, step in zip(totals, steps)]
         clamped = [round(max(-180.0, min(180.0, v)), 3) for v in totals]

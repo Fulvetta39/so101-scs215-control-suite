@@ -170,7 +170,7 @@ class ArmGains:
     wrist_sign: float = -1.0
     scale: float = 1.0
     max_shoulder_deg: float = 35.0
-    max_elbow_deg: float = 30.0
+    max_elbow_deg: float = 60.0
     max_wrist_deg: float = 35.0
     # Joints 2-4 bend in one vertical plane. Facing the operator, that plane
     # runs toward/away from them, so a person's side-to-side arm motion would
