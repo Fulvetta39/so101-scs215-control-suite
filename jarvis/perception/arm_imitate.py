@@ -196,6 +196,7 @@ def main() -> int:
 
     tracks = {"right": [], "left": []}
     frames = 0
+    last_ms = -1
     try:
         started = time.monotonic()
         while (now := time.monotonic() - started) < args.seconds:
@@ -205,7 +206,9 @@ def main() -> int:
             frames += 1
             height, width = frame.shape[:2]
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            result = landmarker.detect_for_video(image, int(now * 1000))
+            stamp_ms = max(int(now * 1000), last_ms + 1)  # MediaPipe needs strictly increasing
+            last_ms = stamp_ms
+            result = landmarker.detect_for_video(image, stamp_ms)
             if not result.pose_landmarks:
                 continue
             landmarks = result.pose_landmarks[0]
