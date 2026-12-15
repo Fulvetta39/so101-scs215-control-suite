@@ -177,7 +177,7 @@ class ArmGains:
     # come out front-to-back. Turning the base this far first puts the plane
     # across the operator's view, like a mirror image of their arm.
     mirror_turn_deg: float = 90.0
-    turn_seconds: float = 6.0
+    turn_seconds: float = 3.0
     # Keep the motion this far above the shoulder_lift lower stop: holding a
     # servo against its end stop draws stall current, and with several joints
     # moving at once that pulled servo 1 into an input-voltage fault.

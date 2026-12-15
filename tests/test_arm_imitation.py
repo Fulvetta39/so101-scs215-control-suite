@@ -129,7 +129,7 @@ def test_mirror_turn_ramps_base_out_and_back() -> None:
     assert pans[0] == 0.0 and pans[-1] == 0.0
     assert min(pans) == pytest.approx(-90.0)
     # Eased ramp: no single step bigger than a 2 s smoothstep allows.
-    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 180 * 1.6
+    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 90 * 1.6
     # The arm motion itself happens while turned.
     turned = [f for f in frames if f["shoulder_pan"] == pytest.approx(-90.0)]
     assert max(f["shoulder_lift"] for f in turned) > 20.0
