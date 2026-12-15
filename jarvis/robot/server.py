@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 import asyncio
 import logging
 import time
@@ -63,6 +65,8 @@ class WatchedArmSample(BaseModel):
 class WatchedArmMotion(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     visible_ratio: float = Field(ge=0.0, le=1.0)
+    side: Literal["right", "left"] = "right"
+    mirror: bool = True
     samples: list[WatchedArmSample] = Field(min_length=1, max_length=600)
 
 
@@ -396,7 +400,12 @@ async def imitate_arm(request: Request, body: WatchedArmMotion) -> dict:
     samples = [ArmSample(s.t, s.dshoulder, s.delbow, s.dwrist) for s in body.samples]
     async with runtime.servo_lock:
         return await _skill_call(
-            runtime.teacher.learn_arm_from_watching, body.name, samples, body.visible_ratio
+            runtime.teacher.learn_arm_from_watching,
+            body.name,
+            samples,
+            body.visible_ratio,
+            body.side,
+            body.mirror,
         )
 
 

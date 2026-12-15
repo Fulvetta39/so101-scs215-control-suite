@@ -172,6 +172,12 @@ class ArmGains:
     max_shoulder_deg: float = 35.0
     max_elbow_deg: float = 45.0
     max_wrist_deg: float = 35.0
+    # Joints 2-4 bend in one vertical plane. Facing the operator, that plane
+    # runs toward/away from them, so a person's side-to-side arm motion would
+    # come out front-to-back. Turning the base this far first puts the plane
+    # across the operator's view, like a mirror image of their arm.
+    mirror_turn_deg: float = 90.0
+    turn_seconds: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -202,6 +208,7 @@ def retarget_arm(
     *,
     rate_hz: float = 30.0,
     gains: ArmGains = ArmGains(),
+    turn_deg: float = 0.0,
 ) -> list[dict[str, float]]:
     if len(samples) < MIN_SAMPLES:
         raise RobotError("看到手臂的时间太短，没有学到动作。")
@@ -210,6 +217,9 @@ def retarget_arm(
     for s in samples:
         if not all(math.isfinite(v) for v in (s.t, s.dshoulder, s.delbow, s.dwrist)):
             raise RobotError("动作数据包含无效数值。")
+    start = {joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS}
+    turned = dict(start)
+    turned["shoulder_pan"] = clamp_position("shoulder_pan", base_pose["shoulder_pan"] + to_units("shoulder_pan", turn_deg))
     frames = []
     for s in resample_arm(samples, rate_hz):
         offsets = {
@@ -220,7 +230,7 @@ def retarget_arm(
         }
         frame = {}
         for joint in JOINTS:
-            value = base_pose[joint]
+            value = turned[joint]
             if joint in offsets:
                 value += to_units(joint, offsets[joint])
             frame[joint] = clamp_position(joint, value)
@@ -228,5 +238,18 @@ def retarget_arm(
     frames = trim_idle(smooth_frames(frames))
     if len(frames) < 5:
         raise RobotError("几乎没有看到手臂在动，没有学到动作。")
-    frames.append({joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS})
+    if turn_deg:
+        ramp = max(2, int(round(gains.turn_seconds * rate_hz)))
+        frames = _ramp(start, frames[0], ramp) + frames + _ramp(frames[-1], start, ramp)[1:]
+    frames.append(start)
     return frames
+
+
+def _ramp(a: dict[str, float], b: dict[str, float], count: int) -> list[dict[str, float]]:
+    """Eased (smoothstep) move from a to b, count frames including both ends."""
+    out = []
+    for k in range(count):
+        u = k / (count - 1)
+        w = u * u * (3 - 2 * u)
+        out.append({j: a[j] + (b[j] - a[j]) * w for j in a})
+    return out

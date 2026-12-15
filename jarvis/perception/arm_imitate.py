@@ -133,6 +133,7 @@ def main() -> int:
     parser.add_argument("--countdown", type=int, default=3)
     parser.add_argument("--server", default="http://127.0.0.1:8000")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--no-mirror", action="store_true", help="do not turn the base to face the motion plane")
     args = parser.parse_args()
 
     model = Path(__file__).parent / "models" / "pose_landmarker_lite.task"
@@ -206,7 +207,9 @@ def main() -> int:
     print(json.dumps(summarize_arm(samples, frames, ratio), ensure_ascii=False))
     if args.dry_run:
         return 0
-    body = json.dumps({"name": args.name, "visible_ratio": ratio, "samples": samples}).encode()
+    body = json.dumps(
+        {"name": args.name, "visible_ratio": ratio, "side": args.side, "mirror": not args.no_mirror, "samples": samples}
+    ).encode()
     request = urllib.request.Request(
         f"{args.server}/api/skills/imitate-arm", data=body, headers={"Content-Type": "application/json"}
     )

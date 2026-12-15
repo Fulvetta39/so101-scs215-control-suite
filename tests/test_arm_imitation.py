@@ -120,3 +120,28 @@ def test_default_arm_signs_match_real_arm() -> None:
     frames = retarget_arm(swing(), base_pose(), lambda j, d: d, lambda j, v: v)
     peak = max(frames, key=lambda f: f["shoulder_lift"])
     assert peak["shoulder_lift"] > 0 and peak["elbow_flex"] < 0
+
+
+def test_mirror_turn_ramps_base_out_and_back() -> None:
+    clamp = lambda j, v: max(-100.0, min(100.0, v))
+    frames = retarget_arm(swing(), base_pose(), lambda j, d: d, clamp, turn_deg=-90.0)
+    pans = [f["shoulder_pan"] for f in frames]
+    assert pans[0] == 0.0 and pans[-1] == 0.0
+    assert min(pans) == pytest.approx(-90.0)
+    # Eased ramp: no single step bigger than a 2 s smoothstep allows.
+    assert max(abs(b - a) for a, b in zip(pans, pans[1:])) < 90.0 / 60 * 1.6
+    # The arm motion itself happens while turned.
+    turned = [f for f in frames if f["shoulder_pan"] == pytest.approx(-90.0)]
+    assert max(f["shoulder_lift"] for f in turned) > 20.0
+
+
+def test_learn_arm_mirrors_by_side(tmp_path: Path) -> None:
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    teacher.learn_arm_from_watching("右", swing(amp=10.0), visible_ratio=0.9, side="right")
+    teacher.learn_arm_from_watching("左", swing(amp=10.0), visible_ratio=0.9, side="left")
+    right = min(f["shoulder_pan"] for f in teacher.store.load("右")["frames"])
+    left = max(f["shoulder_pan"] for f in teacher.store.load("左")["frames"])
+    assert right < arm.positions()["shoulder_pan"] < left
+    arm.disconnect()

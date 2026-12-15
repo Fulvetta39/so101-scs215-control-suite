@@ -270,9 +270,11 @@ class SkillTeacher:
             "duration_s": skill["duration_s"],
         }
 
-    def learn_arm_from_watching(self, name: str, samples, visible_ratio: float) -> dict[str, object]:
+    def learn_arm_from_watching(
+        self, name: str, samples, visible_ratio: float, side: str = "right", mirror: bool = True
+    ) -> dict[str, object]:
         """Save a skill retargeted from a watched arm motion (see imitation.py)."""
-        from .imitation import MIN_ARM_RATIO, retarget_arm
+        from .imitation import MIN_ARM_RATIO, ArmGains, retarget_arm
 
         skill_name = clean_name(name)
         if self.teaching:
@@ -283,7 +285,14 @@ class SkillTeacher:
             )
         arm = self.arm
         base = arm.positions()
-        frames = retarget_arm(samples, base, arm.to_units, arm.clamp_position, rate_hz=RECORD_RATE_HZ)
+        # The operator's right arm is on the image left; + pan turns toward
+        # image right, so mirror the right arm with a negative turn.
+        turn = 0.0
+        if mirror:
+            turn = ArmGains().mirror_turn_deg * (-1.0 if side == "right" else 1.0)
+        frames = retarget_arm(
+            samples, base, arm.to_units, arm.clamp_position, rate_hz=RECORD_RATE_HZ, turn_deg=turn
+        )
         skill = self.store.save(skill_name, frames, RECORD_RATE_HZ)
         return {
             "ok": True,
