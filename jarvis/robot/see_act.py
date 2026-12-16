@@ -149,7 +149,9 @@ class SeeActLoop:
             final = self.run(task)
             self._add("final", final)
         except Exception as exc:  # shown in the chat
-            final = f"没有做完：{exc}"
+            from .commands import short_error
+
+            final = short_error(exc)
             self.state.error = final
             self._add("error", final)
         if on_done:
@@ -188,11 +190,7 @@ class SeeActLoop:
             say = str(args.pop("say", "") or "").strip()
             if call.function.name != "move":
                 return say or "好了。"
-            offsets: dict[str, float] = {}
-            for key, value in args.items():
-                if key in DIRECTIONS and abs(float(value)) >= 0.5:
-                    joint, sign = DIRECTIONS[key]
-                    offsets[joint] = offsets.get(joint, 0.0) + sign * float(value)
+            offsets = directions_to_joints(args)
             if say:
                 self._add("step", say)
             result = "没有关节要转。"
@@ -227,6 +225,20 @@ class SeeActLoop:
             )
             _forget_old_images(messages, keep=2)
         return "我转了好几次还是没完成，你可以再指一下，或者说得更具体些。"
+
+
+def directions_to_joints(args: dict) -> dict[str, float]:
+    """{"turn_right": -30, "look_down": 20} -> joint offsets in degrees."""
+    offsets: dict[str, float] = {}
+    for key, value in args.items():
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            continue
+        if key in DIRECTIONS and abs(value) >= 0.5:
+            joint, sign = DIRECTIONS[key]
+            offsets[joint] = offsets.get(joint, 0.0) + sign * value
+    return offsets
 
 
 def _forget_old_images(messages: list[dict], keep: int) -> None:

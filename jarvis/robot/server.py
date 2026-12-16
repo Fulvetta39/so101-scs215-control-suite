@@ -20,9 +20,9 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
-from .see_act import SeeActLoop
+from .see_act import SeeActLoop, directions_to_joints
 from .watcher import WatchRunner
-from .commands import MOTION_JOINTS, Command, CommandRunner, parse
+from .commands import MOTION_JOINTS, Command, CommandRunner, parse, short_error
 from .voice import VoiceError, VoiceService
 
 LOGGER = logging.getLogger(__name__)
@@ -320,17 +320,15 @@ async def voice(
             reply = str(exc)
         return {"heard": said, "reply": reply, "command": quick.kind}
     try:
-        away = await asyncio.to_thread(runtime.commands.offsets_from_home)
+        try:
+            away = await asyncio.to_thread(runtime.commands.offsets_from_home)
+        except Exception:  # a flaky servo read must not cost the whole turn
+            away = None
         intent = await asyncio.to_thread(runtime.voice.understand, said, library, has_draft, away)
-    except VoiceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    reply, command = intent.say, None
-    try:
         reply, command = await asyncio.to_thread(_act, runtime, intent)
-    except RobotError as exc:
-        reply = str(exc)
-    except VoiceError as exc:
-        reply = str(exc)
+    except Exception as exc:
+        LOGGER.warning("voice turn failed: %s", exc)
+        return {"heard": said, "reply": short_error(exc), "command": None, "error": True}
     return {"heard": said, "reply": reply, "command": command}
 
 
@@ -387,7 +385,7 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
         commands.go_home()
         return (intent.say or "好，回到原位。"), "move"
     if intent.tool == "move":
-        offsets = {k: v for k, v in (intent.args.get("offsets") or {}).items() if k in MOTION_JOINTS}
+        offsets = directions_to_joints(intent.args.get("offsets") or {})
         if not offsets:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)

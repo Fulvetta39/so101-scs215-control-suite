@@ -238,3 +238,21 @@ def test_see_and_act_intent_starts_the_loop(monkeypatch, tmp_path: Path) -> None
         reply, kind = server._act(runtime, Intent("see_and_act", "我看看", {"task": "看看我指的方向桌上有什么"}))
         assert (reply, kind) == ("我看看", "see_act") and started == ["看看我指的方向桌上有什么"]
         assert "离原位" in runtime.commands.pose_text()
+
+
+def test_short_error_hides_driver_text() -> None:
+    from jarvis.robot.commands import short_error
+
+    raw = "回放中舵机通信失败，已停止并保持：Failed to read 'Present_Position' on id_=1 after 3 tries. [TxRxResult] There is no status packet!"
+    assert short_error(raw) == "1 号舵机没有回应，机械臂已停下。"
+    assert short_error("还在做上一个动作，请稍等。") == "还在做上一个动作，请稍等。"
+    assert short_error(ValueError("Unexpected token in JSON at position 3")) == "出错了，已停下。"
+
+
+def test_directions_map_to_verified_signs() -> None:
+    from jarvis.robot.see_act import directions_to_joints
+
+    assert directions_to_joints({"look_down": 50, "turn_right": -20, "say": "x"}) == {
+        "wrist_flex": 50.0,
+        "shoulder_pan": -20.0,
+    }

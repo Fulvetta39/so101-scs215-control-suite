@@ -22,6 +22,7 @@ from typing import Any
 from openai import OpenAI
 
 from .config import LLMSettings
+from .see_act import DIRECTION_HELP
 
 SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂。腕部有摄像头，会看人、会跟着手指看，能看人示范学动作，也能按名字做学过的动作。
 用户可能说口语、繁体字或语音识别有错别字，请按意思理解。每次必须调用且只调用一个工具，并在 say 里写一两句自然的中文口语（简体，适合朗读，不要列表和表情）。
@@ -45,7 +46,7 @@ perform_motion 的关节（单位：度，相对当前姿态）：
 - wrist_flex：手腕/摄像头（像头），负数抬头，正数低头。
 - wrist_roll：手腕转动（像歪头）。
 perform_motion 每个关键帧写 seconds（到达这一帧用的秒数，0.3～1.5），总时长 10 秒以内，最后会自动回到原位。
-move 只写要变化的关节和度数（相对当前姿态）。
+move 的 offsets 用直白方向：turn_right（往右转，往左写负数）、look_down（低头，抬头写负数）、raise_arm（抬大臂）、stretch_forearm_down（小臂往下伸）。
 say 只说你做了什么或回答问题，简短；不要每次提醒“可以存起来”，只有用户明显想留下这个动作时再提。
 例：点头两次 = [{"wrist_flex":20,"seconds":0.4},{"wrist_flex":-10,"seconds":0.4},{"wrist_flex":20,"seconds":0.4},{"wrist_flex":0,"seconds":0.4}]。"""
 
@@ -92,10 +93,10 @@ TOOLS = [
     ),
     _tool(
         "move",
-        "把关节转到新位置并停住（相对当前姿态，单位度）。",
+        "转到新位置并停住（相对当前姿态，单位度）。用直白的方向写，不需要的留空。",
         offsets={
             "type": "object",
-            "properties": {joint: {"type": "number"} for joint in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")},
+            "properties": {k: {"type": "number", "description": v} for k, v in DIRECTION_HELP.items()},
         },
     ),
     _tool("go_home", "回到最开始的姿态（撤销之前所有 move）。"),

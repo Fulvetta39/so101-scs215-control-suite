@@ -30,6 +30,28 @@ PLAY_DRAFT = re.compile(r"^(播放|放一下|放一遍|再放一遍|回放|试�
 LIST = re.compile(r"(会|有)(什么|哪些)(动作)?|动作库|学会了(什么|哪些)")
 
 
+def short_error(exc: BaseException | str) -> str:
+    """One short Chinese line for the chat instead of a raw driver message."""
+    text = str(exc)
+    for needle, nice in (
+        ("id_=", None),
+        ("status packet", None),
+        ("Failed to read", None),
+        ("Failed to write", None),
+    ):
+        if needle in text:
+            import re
+
+            motor = re.search(r"id_=(\d+)", text)
+            which = f"{motor.group(1)} 号" if motor else ""
+            return f"{which}舵机没有回应，机械臂已停下。"
+    if "timed out" in text.lower() or "timeout" in text.lower():
+        return "网络超时，请再说一次。"
+    if len(text) > 40 or any("a" <= c.lower() <= "z" for c in text[:20]):
+        return "出错了，已停下。"
+    return text
+
+
 @dataclass(slots=True)
 class Command:
     kind: str  # stop, record, play_draft, save, ask_name, discard, play, list
@@ -90,7 +112,7 @@ class CommandRunner:
                 play()
                 self.last_error = None
             except Exception as exc:  # reported on the next status poll
-                self.last_error = f"{label}没有做完：{exc}"
+                self.last_error = short_error(exc)
 
         self._motion = threading.Thread(target=run, daemon=True)
         self._motion.start()

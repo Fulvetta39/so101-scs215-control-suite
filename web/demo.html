@@ -184,7 +184,7 @@
           const voice = await (await fetch("/api/voice/state", { cache: "no-store" })).json();
           agentReady = voice.ready;
           agentError = voice.error || "";
-          if (voice.motion_error && voice.motion_error !== lastMotionError) bubble("bot", voice.motion_error);
+          if (voice.motion_error && voice.motion_error !== lastMotionError) note(voice.motion_error);
           lastMotionError = voice.motion_error;
         } catch {
           $("armText").textContent = "服务未运行";
@@ -266,14 +266,19 @@
           const data = await response.json();
           if (!response.ok) throw new Error(data.detail || "请求失败");
           if (!text) mine.textContent = data.heard || "（没听清）";
-          waiting.className = "bubble bot";
-          waiting.textContent = data.reply;
-          speak(data.reply);
+          if (data.error) {
+            waiting.className = "bubble note";
+            waiting.textContent = data.reply;
+          } else {
+            waiting.className = "bubble bot";
+            waiting.textContent = data.reply;
+            speak(data.reply);
+          }
           if (data.command === "record") watchRecording();
           if (data.command === "see_act") followSeeAct();
         } catch (error) {
           waiting.className = "bubble note";
-          waiting.textContent = `没有完成：${error.message}`;
+          waiting.textContent = "出错了，请再说一次。";
         } finally {
           busy = false; renderCompose(); refreshStatus();
         }
@@ -394,7 +399,7 @@
             for (const line of run.lines) {
               if (shown.has(line.id)) continue;
               shown.add(line.id);
-              if (line.kind === "step") note(line.text);
+              if (line.kind === "step" || line.kind === "error") note(line.text);
               else { bubble("bot", line.text); speak(line.text); }
             }
             if (!run.running && (started || run.lines.length)) clearInterval(timer);
