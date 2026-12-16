@@ -14,11 +14,14 @@ kept: only the latest two images are sent, older ones become a text stub.
 from __future__ import annotations
 
 import base64
+import logging
 import json
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+LOGGER = logging.getLogger(__name__)
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
 
@@ -41,7 +44,7 @@ DIRECTION_HELP = {
 
 SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂，摄像头装在手腕末端，图片就是摄像头现在看到的画面。
 你要通过一步步转动关节、看新画面，来完成用户的要求。每一步必须调用且只调用一个工具：
-- move：转动（单位度，相对当前姿态），转完会给你新画面。参数都是直白的方向：turn_right（往右转，负数往左）、look_down（低头，负数抬头）、raise_arm（抬大臂，负数放低）、stretch_forearm_down（小臂往下伸，负数往上折）。一次可以转很多度。
+- move：转动（单位度，相对当前姿态），转完会给你新画面。只有两个参数：turn_right（往右转，负数往左）、look_down（低头往下看，负数抬头往上看）。一次可以转很多度。
 - aim：把画面里某个东西转到画面正中间。只要给出它现在在画面里的位置 x、y（0～1000，左上角是 0,0，右下角是 1000,1000），转多少度由程序算，比你自己猜准确。
 - finish：任务完成或做不到时，对用户说最后的话。
 
@@ -50,9 +53,10 @@ SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂，摄像�
 - 只有当它确实在画面中间（x、y 都在 400～600 之间）时，才能说“已经在中间了”。
 - 画面里看不到目标时绝对不能用 aim 编位置，要先用 move 大步找（比如找人就抬头、左右转），看到了再 aim。
 - 只是问“你看到了什么/这是什么/面前有什么”，而且现在的画面就能回答，就直接 finish，不要转。
-- 想看桌面：look_down 加大，必要时 stretch_forearm_down。先大步（20～40 度），再根据画面微调。
-- 状态里的关节名：shoulder_pan=左右，wrist_flex=低头/抬头，shoulder_lift=大臂，elbow_flex=小臂，用来判断还能转多少。
-- 用户用手指指方向时，先在画面里判断手指指向画面的哪一边、往上还是往下，再朝那个方向转。手离开画面是正常的，继续朝那个方向找，直到画面里能看到被指的那片桌面和上面的东西。
+- 想看桌面：look_down 用正数（20～40 度），再根据画面微调。
+- 状态里的关节名：shoulder_pan=左右，wrist_flex=低头/抬头，用来判断还能转多少。
+- 问的是手本身（比了几根手指、比的数字几、什么手势、手里拿着什么）：手在画面里就直接看手回答（finish），不要转；手不完整就用 aim 对准手。
+- 只有用户说“看我指的方向/地方”时，才是要你顺着手指去找：先判断手指指向画面哪一边、往上还是往下，再朝那边转。手离开画面是正常的，继续朝那边找，直到看到被指的那片桌面和上面的东西。
 - 每步的 say 用一句很短的简体中文口语，说你在干什么（会显示给用户），finish 的 say 是最终回答，一两句，适合朗读。
 - 不要编造画面里没有的东西；看不清就说看不清。"""
 
@@ -66,7 +70,7 @@ TOOLS = [
             "description": "转动关节并停住，然后看新画面。",
             "parameters": {
                 "type": "object",
-                "properties": {"say": SAY, **{k: {"type": "number", "description": v} for k, v in DIRECTION_HELP.items()}},
+                "properties": {"say": SAY, **{k: {"type": "number", "description": DIRECTION_HELP[k]} for k in ("turn_right", "look_down")}},
                 "required": ["say"],
             },
         },
@@ -209,6 +213,7 @@ class SeeActLoop:
                 args = {}
             say = str(args.pop("say", "") or "").strip()
             name = call.function.name
+            LOGGER.info("see_act step %d: %s %s", step + 1, name, {k: v for k, v in args.items()})
             if name not in ("move", "aim"):
                 return say or "好了。"
             centered_note = ""
