@@ -134,7 +134,10 @@ class QwenRobotAgent:
                     model=self.settings.model,
                     messages=messages,
                     tools=self.tools,
-                    tool_choice="auto",
+                    # First round must pick a tool (no_action for plain chat):
+                    # left free, the model sometimes says "stopped"/"saved"
+                    # without calling anything.
+                    tool_choice="required" if rounds == 1 else "auto",
                     temperature=0.1,
                     extra_body={"enable_thinking": False},
                 )

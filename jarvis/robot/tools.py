@@ -96,6 +96,9 @@ class ArmToolbox:
                 self.arm.halt()
                 result = {"ok": True, "message": "已停止，机械臂保持当前位置。"}
                 event = self._event(name, arguments, result, refresh_image=False)
+            elif name == "no_action":
+                result = {"ok": True, "message": "不需要动作，直接回答用户。"}
+                event = self._event(name, arguments, result, refresh_image=False)
             elif name in LIBRARY_TOOLS:
                 result = self._library(name, arguments)
                 event = self._event(name, arguments, result, refresh_image=False)

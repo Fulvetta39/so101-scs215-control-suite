@@ -116,3 +116,23 @@ def test_agent_sends_audio_without_image_in_spoken_turn() -> None:
         arm.disconnect()
 
 
+
+
+def test_first_round_forces_a_tool_choice() -> None:
+    settings = load_settings("config.toml")
+    settings.camera.backend = "demo"
+    arm = ArmController(settings.robot)
+    camera = CameraService(settings.camera)
+    arm.connect()
+    camera.start()
+    client = FakeClient()
+    try:
+        agent = QwenRobotAgent(settings.llm, arm, camera, max_turn_motion_degrees=30, client=client)
+        agent.chat("抬一下")
+        calls = client.chat.completions.calls
+        assert calls[0]["tool_choice"] == "required"
+        assert calls[1]["tool_choice"] == "auto"
+        assert "no_action" in {tool["function"]["name"] for tool in calls[0]["tools"]}
+    finally:
+        camera.stop()
+        arm.disconnect()

@@ -174,5 +174,13 @@ def tool_definitions() -> list[dict]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "no_action",
+                "description": "用户只是打招呼、聊天或提问，不需要操作机械臂或动作库时调用。",
+                "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+            },
+        },
     ]
 
