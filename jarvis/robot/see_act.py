@@ -42,9 +42,13 @@ DIRECTION_HELP = {
 SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂，摄像头装在手腕末端，图片就是摄像头现在看到的画面。
 你要通过一步步转动关节、看新画面，来完成用户的要求。每一步必须调用且只调用一个工具：
 - move：转动（单位度，相对当前姿态），转完会给你新画面。参数都是直白的方向：turn_right（往右转，负数往左）、look_down（低头，负数抬头）、raise_arm（抬大臂，负数放低）、stretch_forearm_down（小臂往下伸，负数往上折）。一次可以转很多度。
+- aim：把画面里某个东西转到画面正中间。只要给出它现在在画面里的位置 x、y（0～1000，左上角是 0,0，右下角是 1000,1000），转多少度由程序算，比你自己猜准确。
 - finish：任务完成或做不到时，对用户说最后的话。
 
 要领：
+- 要对准/看着/居中某个东西或某个人（“看着我”“把我的脸放中间”“对准那个杯子”）→ 用 aim，每看到新画面就再报一次位置，直到程序告诉你已经居中，再 finish。不要用 move 猜方向。
+- 只有当它确实在画面中间（x、y 都在 400～600 之间）时，才能说“已经在中间了”。
+- 画面里看不到目标时绝对不能用 aim 编位置，要先用 move 大步找（比如找人就抬头、左右转），看到了再 aim。
 - 只是问“你看到了什么/这是什么/面前有什么”，而且现在的画面就能回答，就直接 finish，不要转。
 - 想看桌面：look_down 加大，必要时 stretch_forearm_down。先大步（20～40 度），再根据画面微调。
 - 状态里的关节名：shoulder_pan=左右，wrist_flex=低头/抬头，shoulder_lift=大臂，elbow_flex=小臂，用来判断还能转多少。
@@ -64,6 +68,22 @@ TOOLS = [
                 "type": "object",
                 "properties": {"say": SAY, **{k: {"type": "number", "description": v} for k, v in DIRECTION_HELP.items()}},
                 "required": ["say"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "aim",
+            "description": "给出目标在当前画面里的位置，程序把它转到画面中央。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "say": SAY,
+                    "x": {"type": "number", "description": "目标中心的横坐标，0=最左，1000=最右"},
+                    "y": {"type": "number", "description": "目标中心的纵坐标，0=最上，1000=最下"},
+                },
+                "required": ["say", "x", "y"],
             },
         },
     },
@@ -188,16 +208,21 @@ class SeeActLoop:
             except json.JSONDecodeError:
                 args = {}
             say = str(args.pop("say", "") or "").strip()
-            if call.function.name != "move":
+            name = call.function.name
+            if name not in ("move", "aim"):
                 return say or "好了。"
-            offsets = directions_to_joints(args)
+            centered_note = ""
+            if name == "aim":
+                offsets, centered_note = aim_offsets(args)
+            else:
+                offsets = directions_to_joints(args)
             if say:
                 self._add("step", say)
-            result = "没有关节要转。"
+            result = centered_note or "没有关节要转。"
             if offsets:
                 self.move(offsets)
                 time.sleep(self.settle_s)
-                result = "已转动。"
+                result = "已转动。" + centered_note
             if self.stopped():
                 return "已经停下了。"
             messages.append(
@@ -208,7 +233,7 @@ class SeeActLoop:
                         {
                             "id": call.id,
                             "type": "function",
-                            "function": {"name": "move", "arguments": call.function.arguments or "{}"},
+                            "function": {"name": name, "arguments": call.function.arguments or "{}"},
                         }
                     ],
                 }
@@ -225,6 +250,33 @@ class SeeActLoop:
             )
             _forget_old_images(messages, keep=2)
         return "我转了好几次还是没完成，你可以再指一下，或者说得更具体些。"
+
+
+# How far the wrist camera's view moves per joint degree, measured as
+# "degrees per full image width/height". Rough lens figures; AIM_GAIN < 1 so a
+# step undershoots instead of overshooting, and the next frame corrects it.
+PAN_DEG_PER_WIDTH = 55.0
+FLEX_DEG_PER_HEIGHT = 35.0
+AIM_GAIN = 0.85
+CENTER_TOLERANCE = 0.08  # fraction of the image
+
+
+def aim_offsets(args: dict) -> tuple[dict[str, float], str]:
+    """Image position (0..1000) of the target -> joint offsets that centre it."""
+    try:
+        x = min(1000.0, max(0.0, float(args.get("x")))) / 1000.0
+        y = min(1000.0, max(0.0, float(args.get("y")))) / 1000.0
+    except (TypeError, ValueError):
+        return {}, "没有给出位置。"
+    dx, dy = x - 0.5, y - 0.5
+    if abs(dx) < CENTER_TOLERANCE and abs(dy) < CENTER_TOLERANCE:
+        return {}, "目标已经在画面中央。"
+    offsets: dict[str, float] = {}
+    if abs(dx) >= CENTER_TOLERANCE:
+        offsets["shoulder_pan"] = AIM_GAIN * PAN_DEG_PER_WIDTH * dx  # + pan = image right
+    if abs(dy) >= CENTER_TOLERANCE:
+        offsets["wrist_flex"] = AIM_GAIN * FLEX_DEG_PER_HEIGHT * dy  # + flex = look down
+    return offsets, "请看新画面，目标是否已到中央（x、y 在 400～600）。"
 
 
 def directions_to_joints(args: dict) -> dict[str, float]:

@@ -256,3 +256,31 @@ def test_directions_map_to_verified_signs() -> None:
         "wrist_flex": 50.0,
         "shoulder_pan": -20.0,
     }
+
+
+def test_aim_turns_toward_the_target() -> None:
+    from jarvis.robot.see_act import aim_offsets
+
+    offsets, _ = aim_offsets({"x": 750, "y": 500})  # face on the right half
+    assert offsets["shoulder_pan"] > 0 and "wrist_flex" not in offsets
+    offsets, _ = aim_offsets({"x": 500, "y": 900})  # below centre -> look down
+    assert offsets["wrist_flex"] > 0
+    offsets, note = aim_offsets({"x": 520, "y": 480})
+    assert offsets == {} and "中央" in note
+
+
+def test_see_act_aim_moves_then_finishes() -> None:
+    from jarvis.robot.see_act import SeeActLoop
+
+    client, sent = _fake_vision([
+        ("aim", {"say": "把你的脸移到中间", "x": 780, "y": 500}),
+        ("aim", {"say": "看一下", "x": 510, "y": 490}),
+        ("finish", {"say": "好了，你在正中间。"}),
+    ])
+    moves = []
+    loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
+                      stopped=lambda: False, settle_s=0)
+    assert loop.run("把我的脸放在画面中央") == "好了，你在正中间。"
+    assert len(moves) == 1 and moves[0]["shoulder_pan"] > 0
+    tool_results = [m["content"] for m in sent[-1] if m.get("role") == "tool"]
+    assert "已经在画面中央" in tool_results[-1]
