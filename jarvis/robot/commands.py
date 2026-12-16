@@ -74,6 +74,7 @@ class CommandRunner:
         self.watcher = watcher
         self._motion: threading.Thread | None = None
         self.last_error: str | None = None
+        self.home: dict[str, float] | None = None  # pose when voice control first moved the arm
 
     @property
     def moving(self) -> bool:
@@ -136,6 +137,36 @@ class CommandRunner:
         self.teacher._keep_draft(frames, "composed")
         self._play_in_background(lambda: self.teacher.play_draft(1.0), "这个动作")
 
+    def offsets_from_home(self) -> dict[str, float]:
+        """Degrees each joint is away from home (empty before the first move)."""
+        if self.home is None:
+            return {}
+        current = self.arm.positions()
+        return {
+            joint: round(self.arm.to_degrees(joint, current[joint] - self.home[joint]))
+            for joint in MOTION_JOINTS
+            if abs(self.arm.to_degrees(joint, current[joint] - self.home[joint])) >= 3
+        }
+
+    def go_home(self) -> None:
+        if self.home is None:
+            return
+        self.move({joint: -deg for joint, deg in self.offsets_from_home().items()}, exact=True)
+
+    def move(self, offsets: dict, exact: bool = False) -> None:
+        """Move joints by the given degrees and stay there (not kept as a draft)."""
+        arm = self.arm
+        start = arm.positions()
+        if self.home is None:
+            self.home = dict(start)
+        if exact:  # back home: aim at the stored pose, not rounded degrees
+            offsets = {j: arm.to_degrees(j, self.home[j] - start[j]) for j in MOTION_JOINTS}
+        biggest = max([abs(float(v)) for v in offsets.values()] + [10.0])
+        key = {**offsets, "seconds": min(3.0, max(0.6, biggest / 30.0))}
+        frames = compose_motion([key], start, arm.to_units, arm.clamp_position, return_home=False)
+        skill = {"rate_hz": 30.0, "frames": frames}
+        self._play_in_background(lambda: self.teacher.play("移动", 1.0, _skill=skill), "移动")
+
 
 # --- Motions the model composes itself (e.g. "抬头低头", "点头", "摇头") ----------
 
@@ -144,11 +175,11 @@ MAX_OFFSET_DEG = 35.0
 MAX_MOTION_S = 15.0
 
 
-def compose_motion(keyframes, start, to_units, clamp_position, rate_hz: float = 30.0):
+def compose_motion(keyframes, start, to_units, clamp_position, rate_hz: float = 30.0, return_home: bool = True):
     """Turn [{joint: degrees offset, "seconds": s}, ...] into smooth frames.
 
     Offsets are relative to the start pose and capped at ±35°; the motion
-    always starts and ends at the start pose. Speed and joint limits are
+    starts at the start pose and, unless return_home is False, ends there. Speed and joint limits are
     enforced again by playback.
     """
     from .robot import JOINTS
@@ -164,8 +195,9 @@ def compose_motion(keyframes, start, to_units, clamp_position, rate_hz: float = 
                 pose[joint] = clamp_position(joint, start[joint] + to_units(joint, offset))
         poses.append(pose)
         times.append(times[-1] + seconds)
-    poses.append(dict(start))
-    times.append(times[-1] + 0.8)
+    if return_home:
+        poses.append(dict(start))
+        times.append(times[-1] + 0.8)
     if times[-1] > MAX_MOTION_S:
         raise RobotError(f"动作太长（{times[-1]:.0f} 秒），请控制在 {MAX_MOTION_S:.0f} 秒以内。")
     frames = []

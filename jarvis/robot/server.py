@@ -21,7 +21,7 @@ from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
 from .watcher import WatchRunner
-from .commands import Command, CommandRunner, parse
+from .commands import MOTION_JOINTS, Command, CommandRunner, parse
 from .voice import VoiceError, VoiceService
 
 LOGGER = logging.getLogger(__name__)
@@ -317,7 +317,8 @@ async def voice(
             reply = str(exc)
         return {"heard": said, "reply": reply, "command": quick.kind}
     try:
-        intent = await asyncio.to_thread(runtime.voice.understand, said, library, has_draft)
+        away = await asyncio.to_thread(runtime.commands.offsets_from_home)
+        intent = await asyncio.to_thread(runtime.voice.understand, said, library, has_draft, away)
     except VoiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     reply, command = intent.say, None
@@ -360,7 +361,16 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
         return (intent.say or f"好，做“{name}”。"), "play"
     if intent.tool == "perform_motion":
         commands.perform(intent.args.get("keyframes") or [])
-        return (intent.say or "好。") + " 喜欢的话可以说“存起来，叫××”。", "perform"
+        return (intent.say or "好。"), "perform"
+    if intent.tool == "go_home":
+        commands.go_home()
+        return (intent.say or "好，回到原位。"), "move"
+    if intent.tool == "move":
+        offsets = {k: v for k, v in (intent.args.get("offsets") or {}).items() if k in MOTION_JOINTS}
+        if not offsets:
+            return "没听明白要往哪边动，可以说“向左转 20 度”。", None
+        commands.move(offsets)
+        return (intent.say or "好。"), "move"
     if intent.tool == "look":
         answer = runtime.voice.look(intent.args.get("question") or "你看到了什么？", runtime.camera.jpeg())
         runtime.voice.remember("（看了一眼画面）", answer)

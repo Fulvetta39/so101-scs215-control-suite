@@ -31,7 +31,9 @@ SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂。腕部�
 - 有未保存的动作时，“播放/再来一遍/刚才那个/看看” → play_new_action；“存起来，叫××”→ save_new_action；“不要了”→ discard_new_action。
 - 动作名称一律写成简体字（用户说“點頭”就写“点头”）。
 - 要做动作库里已有的动作（名字可能说得不完全一样，选最接近的）→ play_action。
-- 要做动作库里没有、但能用关节编排的简单动作（点头、摇头、抬头低头、挥一挥、伸懒腰等）→ perform_motion。
+- 要做动作库里没有、但能用关节编排的简单动作（点头、摇头、抬头低头、挥一挥、伸懒腰等），做完回到原位 → perform_motion。
+- 要转到/抬到/低到某个方向并停在那里（“向左转 20 度”“抬头”“往下看一点”）→ move，不会自动回原位。
+- “转回来”“回到原位”“恢复原样”→ go_home。
 - 问你看到了什么、面前有什么、这是什么 → look。
 - 其余聊天、提问、做不到的事（比如抓取物体）→ reply，如实说明并告诉对方可以怎么教你。
 
@@ -41,7 +43,9 @@ perform_motion 的关节（单位：度，相对当前姿态，每个关节 ±35
 - elbow_flex：小臂，负数往上折，正数往下伸。
 - wrist_flex：手腕/摄像头（像头），负数抬头，正数低头。
 - wrist_roll：手腕转动（像歪头）。
-每个关键帧写 seconds（到达这一帧用的秒数，0.3～1.5），总时长 10 秒以内，最后会自动回到原位。
+perform_motion 每个关键帧写 seconds（到达这一帧用的秒数，0.3～1.5），总时长 10 秒以内，最后会自动回到原位。
+move 只写要变化的关节和度数（相对当前姿态）。
+say 只说你做了什么或回答问题，简短；不要每次提醒“可以存起来”，只有用户明显想留下这个动作时再提。
 例：点头两次 = [{"wrist_flex":20,"seconds":0.4},{"wrist_flex":-10,"seconds":0.4},{"wrist_flex":20,"seconds":0.4},{"wrist_flex":0,"seconds":0.4}]。"""
 
 SAY = {"type": "string", "description": "这一轮要对用户说的话，一两句。"}
@@ -85,6 +89,15 @@ TOOLS = [
         "现场编排并执行一个简单动作，做完后可以再存起来。",
         keyframes={"type": "array", "items": KEYFRAME, "description": "关键帧，按顺序执行"},
     ),
+    _tool(
+        "move",
+        "把关节转到新位置并停住（相对当前姿态，单位度，每个关节 ±35 以内）。",
+        offsets={
+            "type": "object",
+            "properties": {joint: {"type": "number"} for joint in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")},
+        },
+    ),
+    _tool("go_home", "回到最开始的姿态（撤销之前所有 move）。"),
     _tool("look", "看一眼摄像头画面再回答。say 写“我看一下”之类。", question={"type": "string"}),
 ]
 
@@ -131,10 +144,11 @@ class VoiceService:
             raise VoiceError(f"语音识别失败：{exc}") from exc
         return (response.choices[0].message.content or "").strip()
 
-    def understand(self, text: str, library: list[str], has_draft: bool) -> Intent:
+    def understand(self, text: str, library: list[str], has_draft: bool, away: dict | None = None) -> Intent:
         state = (
             f"动作库：{'、'.join(library) if library else '空'}。"
             f"{'有一个刚录好/编排好、还没保存的动作。' if has_draft else '没有未保存的动作。'}"
+            f"相对原位：{away if away else '在原位'}（度）。"
         )
         messages = [{"role": "system", "content": SYSTEM + "\n\n当前状态：" + state}]
         messages.extend(self.history)

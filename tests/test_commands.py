@@ -128,3 +128,42 @@ def test_voice_endpoint_runs_commands_without_a_model(monkeypatch, tmp_path: Pat
         chat = client.post("/api/voice", data={"text": "你好"}).json()
         assert chat["command"] is None and chat["reply"]
         assert client.get("/api/voice/state").json()["ready"] is False
+
+
+def test_move_stays_at_the_new_pose(tmp_path: Path) -> None:
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    runner = CommandRunner(arm, teacher, WatchRunner(tmp_path, command=python_command("pass")))
+    before = arm.positions()["shoulder_pan"]
+    runner.move({"shoulder_pan": 20})
+    while runner.moving:
+        time.sleep(0.01)
+    assert runner.last_error is None
+    after = arm.positions()["shoulder_pan"]
+    assert after - before == pytest.approx(arm.to_units("shoulder_pan", 20), abs=0.5)
+    assert teacher.status()["draft"] is None
+    arm.disconnect()
+
+
+def test_go_home_undoes_moves(tmp_path: Path) -> None:
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    runner = CommandRunner(arm, teacher, WatchRunner(tmp_path, command=python_command("pass")))
+    start = arm.positions()
+
+    def wait():
+        while runner.moving:
+            time.sleep(0.01)
+
+    runner.move({"shoulder_pan": 20})
+    wait()
+    runner.move({"wrist_flex": -15})
+    wait()
+    assert set(runner.offsets_from_home()) == {"shoulder_pan", "wrist_flex"}
+    runner.go_home()
+    wait()
+    assert runner.offsets_from_home() == {}
+    assert arm.positions()["shoulder_pan"] == pytest.approx(start["shoulder_pan"], abs=0.5)
+    arm.disconnect()
