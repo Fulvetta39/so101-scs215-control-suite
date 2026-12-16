@@ -180,10 +180,15 @@
           $("armText").textContent = text;
           $("armDot").className = `dot ${level}`;
           $("resume").hidden = !robot.stopped;
-          agentReady = !!state.agent_ready;
-          agentError = state.agent_error || "";
+          serviceUp = true;
+          const voice = await (await fetch("/api/voice/state", { cache: "no-store" })).json();
+          agentReady = voice.ready;
+          agentError = voice.error || "";
+          if (voice.motion_error && voice.motion_error !== lastMotionError) bubble("bot", voice.motion_error);
+          lastMotionError = voice.motion_error;
         } catch {
           $("armText").textContent = "服务未运行";
+          serviceUp = false;
           $("armDot").className = "dot bad";
         }
         renderCompose();
@@ -220,8 +225,9 @@
       function speak(text) {
         if (!("speechSynthesis" in window) || !text) return;
         speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text.replace(/^我听到：[^\n]*\n*/, ""));
+        const u = new SpeechSynthesisUtterance(text);
         u.lang = "zh-CN";
+        u.rate = 1.15;
         const voice = speechSynthesis.getVoices().find((v) => /^zh/i.test(v.lang));
         if (voice) u.voice = voice;
         speechSynthesis.speak(u);
@@ -230,35 +236,40 @@
 
       // Talking to the agent.
       let agentReady = false;
+      let lastMotionError = null;
       let agentError = "";
       let busy = false;
       let rec = null;
+      let serviceUp = false;
       function renderCompose() {
-        const ok = agentReady && !busy;
-        $("mic").disabled = !ok && !rec;
-        $("send").disabled = !ok;
-        $("text").disabled = !ok;
-        $("mic").classList.toggle("live", !!rec);
-        $("mic").textContent = rec ? "■" : "🎙";
-        $("text").placeholder = !agentReady
-          ? (agentError ? "语音未就绪：" + agentError : "正在连接…")
-          : rec ? "在听…说完点 ■ 发送" : "说话或打字，让它做点什么";
+        const listening = !!rec || !!live;
+        const canTalk = serviceUp && !busy;
+        $("mic").disabled = !listening && !(canTalk && (agentReady || browserAsr));
+        $("send").disabled = !canTalk;
+        $("text").disabled = !canTalk;
+        $("mic").classList.toggle("live", listening);
+        $("mic").textContent = listening ? "■" : "🎙";
+        $("text").placeholder = !serviceUp ? "服务未运行"
+          : rec ? "在听…说完点 ■ 发送"
+          : live ? "在听…说完会自动发送"
+          : "说话或打字，让它做点什么";
       }
       async function send(text, wav) {
         busy = true; renderCompose();
-        bubble("me", text || "🎙 语音");
+        const mine = bubble("me", text || "🎙 …");
         const waiting = bubble("bot thinking", "…");
         try {
           const form = new FormData();
           form.append("text", text || "");
           if (wav) form.append("audio", wav, "voice.wav");
-          const response = await fetch("/api/chat", { method: "POST", body: form });
+          const response = await fetch("/api/voice", { method: "POST", body: form });
           const data = await response.json();
           if (!response.ok) throw new Error(data.detail || "请求失败");
+          if (!text) mine.textContent = data.heard || "（没听清）";
           waiting.className = "bubble bot";
           waiting.textContent = data.reply;
           speak(data.reply);
-          if ((data.actions || []).some((a) => a.tool === "record_new_action" && a.ok)) watchRecording();
+          if (data.command === "record") watchRecording();
         } catch (error) {
           waiting.className = "bubble note";
           waiting.textContent = `没有完成：${error.message}`;
@@ -296,7 +307,47 @@
         new Int16Array(buf, 44).set(out);
         return new Blob([buf], { type: "audio/wav" });
       }
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      let browserAsr = !!Recognition;
+      let live = null;
+      function listenInBrowser() {
+        const r = new Recognition();
+        r.lang = "zh-CN";
+        r.interimResults = true;
+        r.continuous = false;
+        let finalText = "";
+        let failed = false;
+        r.onresult = (e) => {
+          let interim = "";
+          for (let i = e.resultIndex; i < e.results.length; i += 1) {
+            if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+            else interim += e.results[i][0].transcript;
+          }
+          $("text").value = finalText + interim;
+        };
+        r.onerror = (e) => {
+          failed = true;
+          if (e.error === "network" || e.error === "service-not-allowed" || e.error === "language-not-supported") {
+            browserAsr = false;
+            note("浏览器自带的语音识别用不了，改用服务器识别（会慢一点）。再点一次 🎙。");
+          } else if (e.error === "not-allowed") {
+            note("打不开麦克风，请在浏览器里允许使用麦克风。");
+          }
+        };
+        r.onend = () => {
+          live = null;
+          renderCompose();
+          const said = ($("text").value || finalText).trim();
+          $("text").value = "";
+          if (!failed && said) send(said, null);
+        };
+        live = r;
+        r.start();
+        renderCompose();
+      }
       $("mic").addEventListener("click", async () => {
+        if (live) { live.stop(); return; }
+        if (!rec && browserAsr) { listenInBrowser(); return; }
         if (!rec) {
           try {
             const stream = await navigator.mediaDevices.getUserMedia({

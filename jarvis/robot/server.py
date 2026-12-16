@@ -21,6 +21,8 @@ from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
 from .watcher import WatchRunner
+from .commands import CommandRunner, parse
+from .voice import VoiceError, VoiceService
 
 LOGGER = logging.getLogger(__name__)
 
@@ -33,6 +35,8 @@ class Runtime:
     agent: QwenRobotAgent | None = None
     teacher: SkillTeacher | None = None
     watcher: WatchRunner | None = None
+    commands: CommandRunner | None = None
+    voice: VoiceService | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
     servo_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -96,6 +100,7 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime = Runtime(settings=settings, camera=camera, arm=arm)
     runtime.teacher = SkillTeacher(arm, SkillStore(settings.robot.skills_file))
     runtime.watcher = WatchRunner(settings.root)
+    runtime.commands = CommandRunner(arm, runtime.teacher, runtime.watcher)
 
     try:
         camera.start()
@@ -110,6 +115,10 @@ def build_runtime(settings: Settings) -> Runtime:
         LOGGER.exception("Robot startup failed")
 
     if settings.llm.enabled:
+        try:
+            runtime.voice = VoiceService(settings.llm)
+        except VoiceError as exc:
+            runtime.agent_error = str(exc)
         try:
             runtime.agent = QwenRobotAgent(
                 settings.llm,
@@ -268,6 +277,55 @@ async def chat(
         "reply": result.text,
         "actions": result.actions,
         "rounds": result.rounds,
+    }
+
+
+@app.post("/api/voice")
+async def voice(
+    request: Request,
+    text: str = Form(default=""),
+    audio: UploadFile | None = File(default=None),
+) -> dict:
+    """One chat turn: speech/text -> fixed command, or a short chat reply."""
+    runtime = runtime_from_request(request)
+    said = text.strip()
+    if not said and audio is not None:
+        if runtime.voice is None:
+            raise HTTPException(status_code=503, detail=runtime.agent_error or "语音服务未就绪。")
+        wav = await audio.read()
+        if len(wav) < 44 or len(wav) > 9_500_000:
+            raise HTTPException(status_code=400, detail="录音为空或过长，请重新说。")
+        try:
+            said = await asyncio.to_thread(runtime.voice.transcribe, wav)
+        except VoiceError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if not said:
+        return {"heard": "", "reply": "没听清，可以再说一次吗？", "command": None}
+    teacher = runtime.teacher
+    command = parse(said, teacher.store.names(), teacher.status()["draft"] is not None)
+    if command is not None:
+        try:
+            reply = await asyncio.to_thread(runtime.commands.run, command)
+        except RobotError as exc:
+            reply = str(exc)
+        return {"heard": said, "reply": reply, "command": command.kind}
+    if runtime.voice is None:
+        return {"heard": said, "reply": "这句我还不会。可以说“录一个新动作”或“做一下××”。", "command": None}
+    try:
+        reply = await asyncio.to_thread(runtime.voice.chat, said, teacher.store.names())
+    except VoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"heard": said, "reply": reply, "command": None}
+
+
+@app.get("/api/voice/state")
+async def voice_state(request: Request) -> dict:
+    runtime = runtime_from_request(request)
+    return {
+        "ready": runtime.voice is not None,
+        "error": runtime.agent_error,
+        "moving": runtime.commands.moving,
+        "motion_error": runtime.commands.last_error,
     }
 
 
