@@ -21,7 +21,7 @@ from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
 from .watcher import WatchRunner
-from .commands import CommandRunner, parse
+from .commands import Command, CommandRunner, parse
 from .voice import VoiceError, VoiceService
 
 LOGGER = logging.getLogger(__name__)
@@ -302,20 +302,70 @@ async def voice(
     if not said:
         return {"heard": "", "reply": "没听清，可以再说一次吗？", "command": None}
     teacher = runtime.teacher
-    command = parse(said, teacher.store.names(), teacher.status()["draft"] is not None)
-    if command is not None:
+    library = teacher.store.names()
+    has_draft = teacher.status()["draft"] is not None
+    # "停" never waits for a model.
+    quick = parse(said, library, has_draft)
+    if quick is not None and quick.kind == "stop":
+        return {"heard": said, "reply": await asyncio.to_thread(runtime.commands.run, quick), "command": "stop"}
+    if runtime.voice is None:
+        if quick is None:
+            return {"heard": said, "reply": "语音服务未就绪，只能听懂固定的说法。", "command": None}
         try:
-            reply = await asyncio.to_thread(runtime.commands.run, command)
+            reply = await asyncio.to_thread(runtime.commands.run, quick)
         except RobotError as exc:
             reply = str(exc)
-        return {"heard": said, "reply": reply, "command": command.kind}
-    if runtime.voice is None:
-        return {"heard": said, "reply": "这句我还不会。可以说“录一个新动作”或“做一下××”。", "command": None}
+        return {"heard": said, "reply": reply, "command": quick.kind}
     try:
-        reply = await asyncio.to_thread(runtime.voice.chat, said, teacher.store.names())
+        intent = await asyncio.to_thread(runtime.voice.understand, said, library, has_draft)
     except VoiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {"heard": said, "reply": reply, "command": None}
+    reply, command = intent.say, None
+    try:
+        reply, command = await asyncio.to_thread(_act, runtime, intent)
+    except RobotError as exc:
+        reply = str(exc)
+    except VoiceError as exc:
+        reply = str(exc)
+    return {"heard": said, "reply": reply, "command": command}
+
+
+VOICE_COMMANDS = {
+    "record_new_action": "record",
+    "play_new_action": "play_draft",
+    "discard_new_action": "discard",
+}
+
+
+def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
+    """Run one understood intent. Returns (what to say, command kind)."""
+    commands = runtime.commands
+    name = str(intent.args.get("name", "")).strip()
+    if intent.tool in VOICE_COMMANDS:
+        kind = VOICE_COMMANDS[intent.tool]
+        message = commands.run(Command(kind))
+        return (message if kind == "record" else intent.say or message), kind
+    if intent.tool == "save_new_action":
+        message = commands.run(Command("save", clean_name(name or "新动作")))
+        return message, "save"
+    if intent.tool == "play_action":
+        library = runtime.teacher.store.names()
+        if name not in library:
+            close = [skill for skill in library if skill in name or name in skill]
+            if len(close) != 1:
+                known = "、".join(library) or "空"
+                return f"动作库里没有“{name}”。现在有：{known}。", None
+            name = close[0]
+        commands.run(Command("play", name))
+        return (intent.say or f"好，做“{name}”。"), "play"
+    if intent.tool == "perform_motion":
+        commands.perform(intent.args.get("keyframes") or [])
+        return (intent.say or "好。") + " 喜欢的话可以说“存起来，叫××”。", "perform"
+    if intent.tool == "look":
+        answer = runtime.voice.look(intent.args.get("question") or "你看到了什么？", runtime.camera.jpeg())
+        runtime.voice.remember("（看了一眼画面）", answer)
+        return answer, "look"
+    return intent.say or "嗯。", None
 
 
 @app.get("/api/voice/state")

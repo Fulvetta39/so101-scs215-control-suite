@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from .robot import RobotError
 from .skills import clean_name
 
-STOP_WORDS = ("停", "别动", "不要动", "急停", "暂停")
+STOP_WORDS = ("停", "别动", "別動", "不要动", "不要動", "急停", "暂停", "暫停")
 RECORD = re.compile(r"(录|学)(一个|一下|个)?(新)?(动作)|看我(做|的)|跟我学|重新录|重录")
 REDO = re.compile(r"重录|重新录|再录")
 DISCARD = re.compile(r"(不要|删掉|丢掉|算了).*(这个|刚才)|不存了")
@@ -127,3 +127,52 @@ class CommandRunner:
             self._play_in_background(lambda: self.teacher.play(command.name, 1.0), command.name)
             return f"好，做“{command.name}”。"
         raise RobotError(f"未知指令：{kind}")
+
+    def perform(self, keyframes) -> None:
+        """Compose a motion, keep it as the draft (so it can be saved), play it."""
+        arm = self.arm
+        start = arm.positions()
+        frames = compose_motion(keyframes, start, arm.to_units, arm.clamp_position)
+        self.teacher._keep_draft(frames, "composed")
+        self._play_in_background(lambda: self.teacher.play_draft(1.0), "这个动作")
+
+
+# --- Motions the model composes itself (e.g. "抬头低头", "点头", "摇头") ----------
+
+MOTION_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+MAX_OFFSET_DEG = 35.0
+MAX_MOTION_S = 15.0
+
+
+def compose_motion(keyframes, start, to_units, clamp_position, rate_hz: float = 30.0):
+    """Turn [{joint: degrees offset, "seconds": s}, ...] into smooth frames.
+
+    Offsets are relative to the start pose and capped at ±35°; the motion
+    always starts and ends at the start pose. Speed and joint limits are
+    enforced again by playback.
+    """
+    from .robot import JOINTS
+
+    poses = [dict(start)]
+    times = [0.0]
+    for key in list(keyframes)[:12]:
+        seconds = min(max(float(key.get("seconds", 0.6)), 0.25), 4.0)
+        pose = dict(start)
+        for joint in MOTION_JOINTS:
+            if joint in key:
+                offset = max(-MAX_OFFSET_DEG, min(MAX_OFFSET_DEG, float(key[joint])))
+                pose[joint] = clamp_position(joint, start[joint] + to_units(joint, offset))
+        poses.append(pose)
+        times.append(times[-1] + seconds)
+    poses.append(dict(start))
+    times.append(times[-1] + 0.8)
+    if times[-1] > MAX_MOTION_S:
+        raise RobotError(f"动作太长（{times[-1]:.0f} 秒），请控制在 {MAX_MOTION_S:.0f} 秒以内。")
+    frames = []
+    for k in range(1, len(poses)):
+        steps = max(1, round((times[k] - times[k - 1]) * rate_hz))
+        for i in range(steps):
+            s = (i + 1) / steps
+            s = s * s * (3 - 2 * s)
+            frames.append({j: poses[k - 1][j] + (poses[k][j] - poses[k - 1][j]) * s for j in JOINTS})
+    return [dict(start)] + frames

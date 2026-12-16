@@ -325,7 +325,7 @@ class SkillTeacher:
             "duration_s": duration,
             "frames": [{j: float(f[j]) for j in JOINTS} for f in frames],
         }
-        what = "手臂动作" if kind == "arm" else "手的动作"
+        what = {"arm": "手臂动作", "hand": "手的动作"}.get(kind, "动作")
         return {"ok": True, "message": f"录好了{what}，时长 {duration} 秒，还没保存。", "kind": kind, "duration_s": duration}
 
     def _require_draft(self) -> dict:

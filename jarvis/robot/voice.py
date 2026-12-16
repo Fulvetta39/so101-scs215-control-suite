@@ -1,38 +1,110 @@
-"""Speech-to-text and short chat replies for the demo chat (DashScope).
+"""Speech-to-text and understanding for the demo chat (DashScope).
 
-Both are single, small requests: Qwen3-ASR for audio, and a fast text model
-for anything that is not a fixed command (see commands.py).
+A turn is at most two small requests:
+
+* Qwen3-ASR turns audio into text (skipped when the browser already did it);
+* a fast text model reads the text and answers with exactly one tool call.
+  Every tool carries ``say``: the sentence to speak, so no second round is needed.
+
+Only a question about what the camera sees costs one more request, to an
+omni model with the current frame.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import os
 from collections import deque
+from dataclasses import dataclass, field
 from typing import Any
 
 from openai import OpenAI
 
 from .config import LLMSettings
 
-CHAT_PROMPT = (
-    "你是“小臂”，一台会看人、会跟着手指看、能看示范学动作的 SO101 机械臂。"
-    "用一两句自然的中文口语回答，适合直接朗读，不要列表，不要表情。"
-    "你能做的：录一个新动作（用户说“录一个新动作”），存起来并命名（“存起来，叫××”），"
-    "按名字做动作库里的动作（“做一下××”），以及“停”。"
-    "你不能抓取物体，也不能做动作库以外的动作；被要求时如实说明，并告诉对方怎么教你。"
-)
+SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂。腕部有摄像头，会看人、会跟着手指看，能看人示范学动作，也能按名字做学过的动作。
+用户可能说口语、繁体字或语音识别有错别字，请按意思理解。每次必须调用且只调用一个工具，并在 say 里写一两句自然的中文口语（简体，适合朗读，不要列表和表情）。
+
+怎么选工具：
+- 想教新动作、“看我做”“重录”→ record_new_action。
+- 有未保存的动作时，“播放/再来一遍/刚才那个/看看” → play_new_action；“存起来，叫××”→ save_new_action；“不要了”→ discard_new_action。
+- 动作名称一律写成简体字（用户说“點頭”就写“点头”）。
+- 要做动作库里已有的动作（名字可能说得不完全一样，选最接近的）→ play_action。
+- 要做动作库里没有、但能用关节编排的简单动作（点头、摇头、抬头低头、挥一挥、伸懒腰等）→ perform_motion。
+- 问你看到了什么、面前有什么、这是什么 → look。
+- 其余聊天、提问、做不到的事（比如抓取物体）→ reply，如实说明并告诉对方可以怎么教你。
+
+perform_motion 的关节（单位：度，相对当前姿态，每个关节 ±35 以内）：
+- shoulder_pan：底座左右转，正数转向画面右边。
+- shoulder_lift：大臂，正数抬起。
+- elbow_flex：小臂，负数往上折，正数往下伸。
+- wrist_flex：手腕/摄像头（像头），负数抬头，正数低头。
+- wrist_roll：手腕转动（像歪头）。
+每个关键帧写 seconds（到达这一帧用的秒数，0.3～1.5），总时长 10 秒以内，最后会自动回到原位。
+例：点头两次 = [{"wrist_flex":20,"seconds":0.4},{"wrist_flex":-10,"seconds":0.4},{"wrist_flex":20,"seconds":0.4},{"wrist_flex":0,"seconds":0.4}]。"""
+
+SAY = {"type": "string", "description": "这一轮要对用户说的话，一两句。"}
+NAME = {"type": "string", "description": "动作名称，必须用简体字，例如 点头、挥手"}
+
+
+def _tool(tool_name: str, description: str, **properties) -> dict:
+    props = {"say": SAY, **properties}
+    return {
+        "type": "function",
+        "function": {
+            "name": tool_name,
+            "description": description,
+            "parameters": {"type": "object", "properties": props, "required": list(props)},
+        },
+    }
+
+
+KEYFRAME = {
+    "type": "object",
+    "properties": {
+        "shoulder_pan": {"type": "number"},
+        "shoulder_lift": {"type": "number"},
+        "elbow_flex": {"type": "number"},
+        "wrist_flex": {"type": "number"},
+        "wrist_roll": {"type": "number"},
+        "seconds": {"type": "number"},
+    },
+    "required": ["seconds"],
+}
+
+TOOLS = [
+    _tool("reply", "只说话，不做动作。"),
+    _tool("record_new_action", "用摄像头看用户示范 5 秒，录一个新动作（3 秒后开始）。"),
+    _tool("play_new_action", "回放刚录好或刚编排好、还没保存的动作。"),
+    _tool("save_new_action", "把刚录好或刚编排好的动作存进动作库。", name=NAME),
+    _tool("discard_new_action", "丢弃刚录好或刚编排好的动作。"),
+    _tool("play_action", "做动作库里一个已存好的动作。", name=NAME),
+    _tool(
+        "perform_motion",
+        "现场编排并执行一个简单动作，做完后可以再存起来。",
+        keyframes={"type": "array", "items": KEYFRAME, "description": "关键帧，按顺序执行"},
+    ),
+    _tool("look", "看一眼摄像头画面再回答。say 写“我看一下”之类。", question={"type": "string"}),
+]
 
 
 class VoiceError(RuntimeError):
     pass
 
 
+@dataclass(slots=True)
+class Intent:
+    tool: str
+    say: str
+    args: dict = field(default_factory=dict)
+
+
 class VoiceService:
     def __init__(self, settings: LLMSettings, client: Any | None = None):
         self.settings = settings
         self.client = client or self._make_client()
-        self.history: deque[dict[str, str]] = deque(maxlen=6)
+        self.history: deque[dict[str, str]] = deque(maxlen=8)
 
     def _make_client(self) -> OpenAI:
         key = os.getenv(self.settings.api_key_env, "").strip()
@@ -59,22 +131,62 @@ class VoiceService:
             raise VoiceError(f"语音识别失败：{exc}") from exc
         return (response.choices[0].message.content or "").strip()
 
-    def chat(self, text: str, library: list[str]) -> str:
-        context = "动作库：" + ("、".join(library) if library else "空")
-        messages = [{"role": "system", "content": CHAT_PROMPT + "\n" + context}]
+    def understand(self, text: str, library: list[str], has_draft: bool) -> Intent:
+        state = (
+            f"动作库：{'、'.join(library) if library else '空'}。"
+            f"{'有一个刚录好/编排好、还没保存的动作。' if has_draft else '没有未保存的动作。'}"
+        )
+        messages = [{"role": "system", "content": SYSTEM + "\n\n当前状态：" + state}]
         messages.extend(self.history)
         messages.append({"role": "user", "content": text})
         try:
             response = self.client.chat.completions.create(
                 model=self.settings.chat_model,
                 messages=messages,
-                temperature=0.5,
-                max_tokens=120,
+                tools=TOOLS,
+                tool_choice="required",
+                temperature=0.3,
                 extra_body={"enable_thinking": False},
             )
         except Exception as exc:
             raise VoiceError(f"对话模型调用失败：{exc}") from exc
-        reply = (response.choices[0].message.content or "").strip() or "我没听明白，可以再说一次吗？"
+        message = response.choices[0].message
+        intent = Intent("reply", (message.content or "").strip() or "我没听明白，可以再说一次吗？")
+        if message.tool_calls:
+            call = message.tool_calls[0]
+            try:
+                args = json.loads(call.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            say = str(args.pop("say", "") or "").strip()
+            intent = Intent(call.function.name, say, args)
+        self.remember(text, intent.say)
+        return intent
+
+    def remember(self, text: str, reply: str) -> None:
         self.history.append({"role": "user", "content": text})
         self.history.append({"role": "assistant", "content": reply})
-        return reply
+
+    def look(self, question: str, jpeg: bytes) -> str:
+        image = base64.b64encode(jpeg).decode("ascii")
+        try:
+            response = self.client.chat.completions.create(
+                model=self.settings.model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你是机械臂“小臂”，这是你腕部摄像头现在的画面。用一两句简体中文口语回答，适合朗读。",
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image}"}},
+                            {"type": "text", "text": question},
+                        ],
+                    },
+                ],
+                extra_body={"enable_thinking": False},
+            )
+        except Exception as exc:
+            raise VoiceError(f"看图模型调用失败：{exc}") from exc
+        return (response.choices[0].message.content or "").strip()

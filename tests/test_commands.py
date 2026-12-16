@@ -64,20 +64,48 @@ def test_runner_record_save_play_and_stop(tmp_path: Path) -> None:
     arm.disconnect()
 
 
-def test_voice_service_uses_asr_and_chat_models() -> None:
-    calls = []
-
+def _client(calls, tool=None, args=None, content="你好。"):
     def create(**kwargs):
         calls.append(kwargs)
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="你好。"))])
+        tool_calls = None
+        if tool and kwargs.get("tools"):
+            tool_calls = [SimpleNamespace(function=SimpleNamespace(name=tool, arguments=args))]
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content, tool_calls=tool_calls))])
 
-    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
-    service = VoiceService(load_settings("config.toml").llm, client=client)
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def test_voice_service_understands_with_one_forced_tool_call() -> None:
+    calls = []
+    args = '{"say": "好，点点头。", "keyframes": [{"wrist_flex": 20, "seconds": 0.4}]}'
+    service = VoiceService(load_settings("config.toml").llm, client=_client(calls, "perform_motion", args))
     assert service.transcribe(b"RIFF" + b"\0" * 60) == "你好。"
-    assert service.chat("你好", ["挥手"]) == "你好。"
+    intent = service.understand("點個頭", ["挥手"], False)
+    assert intent.tool == "perform_motion" and intent.say == "好，点点头。"
+    assert intent.args["keyframes"][0]["wrist_flex"] == 20
     assert calls[0]["model"] == "qwen3-asr-flash"
-    assert calls[1]["model"] == "qwen-flash"
+    assert calls[1]["model"] == "qwen-flash" and calls[1]["tool_choice"] == "required"
     assert "挥手" in calls[1]["messages"][0]["content"]
+    assert service.look("这是什么", b"jpeg") == "你好。"
+    assert calls[2]["model"] == "qwen3.8-omni-flash"
+
+
+def test_compose_motion_caps_offsets_and_returns_home() -> None:
+    from jarvis.robot.commands import compose_motion
+    from jarvis.robot.robot import JOINTS
+
+    start = {joint: 0.0 for joint in JOINTS}
+    frames = compose_motion(
+        [{"wrist_flex": 90, "seconds": 0.5}, {"shoulder_pan": -10, "seconds": 0.5}],
+        start,
+        lambda joint, degrees: degrees,
+        lambda joint, value: value,
+    )
+    assert max(frame["wrist_flex"] for frame in frames) == pytest.approx(35.0)
+    assert min(frame["shoulder_pan"] for frame in frames) == pytest.approx(-10.0)
+    assert frames[0] == start and frames[-1] == start
+    with pytest.raises(Exception, match="太长"):
+        compose_motion([{"wrist_flex": 5, "seconds": 4}] * 5, start, lambda j, d: d, lambda j, v: v)
 
 
 def test_voice_endpoint_runs_commands_without_a_model(monkeypatch, tmp_path: Path) -> None:
