@@ -64,6 +64,7 @@ class LLMSettings:
     model: str = "qwen3.8-omni-flash"
     asr_model: str = "qwen3-asr-flash"  # speech to text for the demo chat
     chat_model: str = "qwen-flash"  # short replies to non-command chat
+    vision_model: str = "qwen3-vl-plus"  # look-and-act loop (image + tools)
     api_key_env: str = "DASHSCOPE_API_KEY"
     timeout_seconds: float = 120.0
     max_tool_rounds: int = 6

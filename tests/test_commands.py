@@ -1,3 +1,4 @@
+import json
 import math
 import time
 from pathlib import Path
@@ -96,12 +97,12 @@ def test_compose_motion_caps_offsets_and_returns_home() -> None:
 
     start = {joint: 0.0 for joint in JOINTS}
     frames = compose_motion(
-        [{"wrist_flex": 90, "seconds": 0.5}, {"shoulder_pan": -10, "seconds": 0.5}],
+        [{"wrist_flex": 200, "seconds": 0.5}, {"shoulder_pan": -10, "seconds": 0.5}],
         start,
         lambda joint, degrees: degrees,
         lambda joint, value: value,
     )
-    assert max(frame["wrist_flex"] for frame in frames) == pytest.approx(35.0)
+    assert max(frame["wrist_flex"] for frame in frames) == pytest.approx(120.0)
     assert min(frame["shoulder_pan"] for frame in frames) == pytest.approx(-10.0)
     assert frames[0] == start and frames[-1] == start
     with pytest.raises(Exception, match="太长"):
@@ -169,7 +170,54 @@ def test_go_home_undoes_moves(tmp_path: Path) -> None:
     arm.disconnect()
 
 
-def test_look_where_pointing_needs_a_pointing_hand(monkeypatch, tmp_path: Path) -> None:
+def _fake_vision(calls):
+    """A client whose replies are scripted tool calls, recording what it was sent."""
+    script = iter(calls)
+    sent = []
+
+    def create(**kwargs):
+        sent.append(kwargs["messages"])
+        name, args = next(script)
+        call = SimpleNamespace(id=f"c{len(sent)}", function=SimpleNamespace(name=name, arguments=json.dumps(args, ensure_ascii=False)))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="", tool_calls=[call]))])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))), sent
+
+
+def test_see_act_moves_then_answers() -> None:
+    from jarvis.robot.see_act import SeeActLoop
+
+    client, sent = _fake_vision([
+        ("move", {"say": "我往你指的右边看", "turn_right": 40, "look_down": 30}),
+        ("move", {"say": "再低一点", "look_down": 15}),
+        ("finish", {"say": "桌上有一个红色方块。"}),
+    ])
+    moves = []
+    loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
+                      stopped=lambda: False, settle_s=0)
+    assert loop.run("看看我指的地方") == "桌上有一个红色方块。"
+    assert moves == [{"shoulder_pan": 40.0, "wrist_flex": 30.0}, {"wrist_flex": 15.0}]
+    images = sum(1 for m in sent[-1] if isinstance(m.get("content"), list)
+                 for part in m["content"] if part.get("type") == "image_url")
+    assert images == 2  # older frames are dropped
+    assert [line["text"] for line in loop.snapshot()["lines"]] == ["我往你指的右边看", "再低一点"]
+
+
+def test_see_act_stops_when_the_arm_is_stopped() -> None:
+    from jarvis.robot.see_act import SeeActLoop
+
+    client, _ = _fake_vision([("move", {"say": "转", "turn_right": 10})] * 3)
+    stop = {"now": False}
+
+    def move(offsets):
+        stop["now"] = True
+
+    loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=move,
+                      stopped=lambda: stop["now"], settle_s=0)
+    assert loop.run("找杯子") == "已经停下了。"
+
+
+def test_see_and_act_intent_starts_the_loop(monkeypatch, tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
 
     from jarvis.robot import server
@@ -182,16 +230,11 @@ def test_look_where_pointing_needs_a_pointing_hand(monkeypatch, tmp_path: Path) 
         encoding="utf-8",
     )
     monkeypatch.setenv("SO101_CONFIG", str(config))
-    looked = []
-    monkeypatch.setattr(server, "follow_pointing", lambda root: {"pointing_frames": 0})
     with TestClient(server.app) as client:
         runtime = client.app.state.runtime
-        runtime.voice = SimpleNamespace(
-            look=lambda q, jpeg: looked.append(q) or "桌上有一个红色方块。",
-            remember=lambda a, b: None,
-        )
-        reply, _ = server._act(runtime, Intent("look_where_pointing", "我看看", {}))
-        assert "没看到" in reply and not looked
-        monkeypatch.setattr(server, "follow_pointing", lambda root: {"pointing_frames": 12, "steps": 3})
-        reply, kind = server._act(runtime, Intent("look_where_pointing", "我看看", {}))
-        assert reply == "桌上有一个红色方块。" and kind == "look" and looked
+        started = []
+        runtime.voice = SimpleNamespace(remember=lambda a, b: None)
+        runtime.see_act = SimpleNamespace(start=lambda task, on_done=None: started.append(task))
+        reply, kind = server._act(runtime, Intent("see_and_act", "我看看", {"task": "看看我指的方向桌上有什么"}))
+        assert (reply, kind) == ("我看看", "see_act") and started == ["看看我指的方向桌上有什么"]
+        assert "离原位" in runtime.commands.pose_text()

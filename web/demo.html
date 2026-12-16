@@ -270,6 +270,7 @@
           waiting.textContent = data.reply;
           speak(data.reply);
           if (data.command === "record") watchRecording();
+          if (data.command === "see_act") followSeeAct();
         } catch (error) {
           waiting.className = "bubble note";
           waiting.textContent = `没有完成：${error.message}`;
@@ -381,6 +382,25 @@
 
       // A recording started by voice runs in the background; report it here.
       let watchTimer = null;
+      function followSeeAct() {
+        const shown = new Set();
+        let started = false;
+        const timer = setInterval(async () => {
+          try {
+            const state = await (await fetch("/api/voice/state", { cache: "no-store" })).json();
+            const run = state.see_act;
+            if (!run) { clearInterval(timer); return; }
+            if (run.running) started = true;
+            for (const line of run.lines) {
+              if (shown.has(line.id)) continue;
+              shown.add(line.id);
+              if (line.kind === "step") note(line.text);
+              else { bubble("bot", line.text); speak(line.text); }
+            }
+            if (!run.running && (started || run.lines.length)) clearInterval(timer);
+          } catch { clearInterval(timer); }
+        }, 600);
+      }
       function watchRecording() {
         if (watchTimer) return;
         let shown = "";

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from dataclasses import dataclass
 
 from .robot import RobotError
@@ -148,6 +149,28 @@ class CommandRunner:
             if abs(self.arm.to_degrees(joint, current[joint] - self.home[joint])) >= 3
         }
 
+    def move_and_wait(self, offsets: dict) -> None:
+        """Blocking move for the look-and-act loop."""
+        self.move(offsets)
+        while self.moving:
+            time.sleep(0.02)
+        if self.last_error:
+            raise RobotError(self.last_error)
+
+    def pose_text(self) -> str:
+        """Each joint: degrees from home and room left to its limits (for the model)."""
+        arm = self.arm
+        current = arm.positions()
+        home = self.home or current
+        parts = []
+        for joint in MOTION_JOINTS:
+            low, high = arm.settings.joint_limits[joint]
+            away = arm.to_degrees(joint, current[joint] - home[joint])
+            plus = arm.to_degrees(joint, high - current[joint])
+            minus = arm.to_degrees(joint, current[joint] - low)
+            parts.append(f"{joint} 离原位 {away:+.0f}°，还能 +{plus:.0f}/-{minus:.0f}°")
+        return "；".join(parts)
+
     def go_home(self) -> None:
         if self.home is None:
             return
@@ -171,14 +194,14 @@ class CommandRunner:
 # --- Motions the model composes itself (e.g. "抬头低头", "点头", "摇头") ----------
 
 MOTION_JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
-MAX_OFFSET_DEG = 35.0
+MAX_OFFSET_DEG = 120.0  # joint limits still clamp every frame
 MAX_MOTION_S = 15.0
 
 
 def compose_motion(keyframes, start, to_units, clamp_position, rate_hz: float = 30.0, return_home: bool = True):
     """Turn [{joint: degrees offset, "seconds": s}, ...] into smooth frames.
 
-    Offsets are relative to the start pose and capped at ±35°; the motion
+    Offsets are relative to the start pose and capped at ±120°; the motion
     starts at the start pose and, unless return_home is False, ends there. Speed and joint limits are
     enforced again by playback.
     """

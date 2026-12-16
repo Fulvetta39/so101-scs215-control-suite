@@ -1,0 +1,242 @@
+"""Look-and-act loop: the model sees the camera after every move.
+
+For anything that needs eyes ("看看我指的地方桌上有什么", "找一下杯子",
+"看着我"), a vision model gets the current wrist-camera frame plus where each
+joint is and how much room it has, and answers with one tool call: move some
+joints, or finish with a sentence for the user. After a move it gets a new
+frame, and so on, until it finishes or runs out of steps.
+
+The arm itself still enforces the joint limits, the playback speed cap and the
+stop button; the loop checks the stop latch before every step. No frames are
+kept: only the latest two images are sent, older ones become a text stub.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
+
+# Plain-language move parameters -> (joint, sign). The model kept mixing up
+# signs with raw joint names, so it only ever says "turn right 30" etc.
+DIRECTIONS = {
+    "turn_right": ("shoulder_pan", 1.0),
+    "look_down": ("wrist_flex", 1.0),
+    "raise_arm": ("shoulder_lift", 1.0),
+    "stretch_forearm_down": ("elbow_flex", 1.0),
+    "roll_clockwise": ("wrist_roll", 1.0),
+}
+DIRECTION_HELP = {
+    "turn_right": "底座往右转的度数（画面往右看）；往左就写负数",
+    "look_down": "手腕低头的度数（画面往下看，看桌面）；抬头就写负数",
+    "raise_arm": "大臂抬起的度数（摄像头升高）；放低就写负数",
+    "stretch_forearm_down": "小臂往下伸的度数（摄像头往前下方伸）；往上折就写负数",
+    "roll_clockwise": "手腕顺时针转的度数（画面会旋转，一般不用）",
+}
+
+SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂，摄像头装在手腕末端，图片就是摄像头现在看到的画面。
+你要通过一步步转动关节、看新画面，来完成用户的要求。每一步必须调用且只调用一个工具：
+- move：转动（单位度，相对当前姿态），转完会给你新画面。参数都是直白的方向：turn_right（往右转，负数往左）、look_down（低头，负数抬头）、raise_arm（抬大臂，负数放低）、stretch_forearm_down（小臂往下伸，负数往上折）。一次可以转很多度。
+- finish：任务完成或做不到时，对用户说最后的话。
+
+要领：
+- 只是问“你看到了什么/这是什么/面前有什么”，而且现在的画面就能回答，就直接 finish，不要转。
+- 想看桌面：look_down 加大，必要时 stretch_forearm_down。先大步（20～40 度），再根据画面微调。
+- 状态里的关节名：shoulder_pan=左右，wrist_flex=低头/抬头，shoulder_lift=大臂，elbow_flex=小臂，用来判断还能转多少。
+- 用户用手指指方向时，先在画面里判断手指指向画面的哪一边、往上还是往下，再朝那个方向转。手离开画面是正常的，继续朝那个方向找，直到画面里能看到被指的那片桌面和上面的东西。
+- 每步的 say 用一句很短的简体中文口语，说你在干什么（会显示给用户），finish 的 say 是最终回答，一两句，适合朗读。
+- 不要编造画面里没有的东西；看不清就说看不清。"""
+
+SAY = {"type": "string", "description": "一句简短的中文。"}
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "move",
+            "description": "转动关节并停住，然后看新画面。",
+            "parameters": {
+                "type": "object",
+                "properties": {"say": SAY, **{k: {"type": "number", "description": v} for k, v in DIRECTION_HELP.items()}},
+                "required": ["say"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish",
+            "description": "结束，对用户说最终回答。",
+            "parameters": {"type": "object", "properties": {"say": SAY}, "required": ["say"]},
+        },
+    },
+]
+
+
+@dataclass(slots=True)
+class SeeActState:
+    running: bool = False
+    task: str = ""
+    lines: list[dict] = field(default_factory=list)  # {"id", "kind": step|final|error, "text"}
+    error: str | None = None
+
+
+class SeeActLoop:
+    """Runs one look-and-act task at a time in a background thread."""
+
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        *,
+        frame: Callable[[], bytes],
+        pose: Callable[[], str],
+        move: Callable[[dict], None],
+        stopped: Callable[[], bool],
+        max_steps: int = 10,
+        settle_s: float = 0.5,
+    ):
+        self.client = client
+        self.model = model
+        self.frame = frame
+        self.pose = pose
+        self.move = move
+        self.stopped = stopped
+        self.max_steps = max_steps
+        self.settle_s = settle_s
+        self.state = SeeActState()
+        self._next_id = 0
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                "running": self.running,
+                "task": self.state.task,
+                "lines": list(self.state.lines[-30:]),
+            }
+
+    def _add(self, kind: str, text: str) -> None:
+        with self._lock:
+            self._next_id += 1
+            self.state.lines.append({"id": self._next_id, "kind": kind, "text": text})
+
+    def start(self, task: str, on_done: Callable[[str], None] | None = None) -> None:
+        if self.running:
+            raise RuntimeError("我还在做上一件事，请稍等，或者说“停”。")
+        with self._lock:
+            self.state = SeeActState(task=task)  # lines now belong to this task only
+        self._thread = threading.Thread(target=self._run, args=(task, on_done), daemon=True)
+        self._thread.start()
+
+    def _image(self) -> dict:
+        jpeg = base64.b64encode(self.frame()).decode("ascii")
+        return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{jpeg}"}}
+
+    def _run(self, task: str, on_done) -> None:
+        final = ""
+        try:
+            final = self.run(task)
+            self._add("final", final)
+        except Exception as exc:  # shown in the chat
+            final = f"没有做完：{exc}"
+            self.state.error = final
+            self._add("error", final)
+        if on_done:
+            on_done(final)
+
+    def run(self, task: str) -> str:
+        messages: list[dict] = [
+            {"role": "system", "content": SYSTEM},
+            {
+                "role": "user",
+                "content": [
+                    self._image(),
+                    {"type": "text", "text": f"用户说：{task}\n当前关节：{self.pose()}"},
+                ],
+            },
+        ]
+        for step in range(self.max_steps):
+            if self.stopped():
+                return "已经停下了。"
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice="required",
+                temperature=0.2,
+                extra_body={"enable_thinking": False},
+            )
+            message = response.choices[0].message
+            if not message.tool_calls:
+                return (message.content or "").strip() or "我没想好怎么做。"
+            call = message.tool_calls[0]
+            try:
+                args = json.loads(call.function.arguments or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            say = str(args.pop("say", "") or "").strip()
+            if call.function.name != "move":
+                return say or "好了。"
+            offsets: dict[str, float] = {}
+            for key, value in args.items():
+                if key in DIRECTIONS and abs(float(value)) >= 0.5:
+                    joint, sign = DIRECTIONS[key]
+                    offsets[joint] = offsets.get(joint, 0.0) + sign * float(value)
+            if say:
+                self._add("step", say)
+            result = "没有关节要转。"
+            if offsets:
+                self.move(offsets)
+                time.sleep(self.settle_s)
+                result = "已转动。"
+            if self.stopped():
+                return "已经停下了。"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": message.content or "",
+                    "tool_calls": [
+                        {
+                            "id": call.id,
+                            "type": "function",
+                            "function": {"name": "move", "arguments": call.function.arguments or "{}"},
+                        }
+                    ],
+                }
+            )
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        self._image(),
+                        {"type": "text", "text": f"这是转动后的新画面（第 {step + 2} 步）。当前关节：{self.pose()}"},
+                    ],
+                }
+            )
+            _forget_old_images(messages, keep=2)
+        return "我转了好几次还是没完成，你可以再指一下，或者说得更具体些。"
+
+
+def _forget_old_images(messages: list[dict], keep: int) -> None:
+    seen = 0
+    for message in reversed(messages):
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for i, part in enumerate(content):
+            if part.get("type") == "image_url":
+                seen += 1
+                if seen > keep:
+                    content[i] = {"type": "text", "text": "[较早的画面已省略]"}

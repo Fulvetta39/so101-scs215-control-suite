@@ -20,7 +20,8 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
-from .watcher import WatchRunner, find_perception_python
+from .see_act import SeeActLoop
+from .watcher import WatchRunner
 from .commands import MOTION_JOINTS, Command, CommandRunner, parse
 from .voice import VoiceError, VoiceService
 
@@ -37,6 +38,7 @@ class Runtime:
     watcher: WatchRunner | None = None
     commands: CommandRunner | None = None
     voice: VoiceService | None = None
+    see_act: SeeActLoop | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
     servo_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -117,6 +119,7 @@ def build_runtime(settings: Settings) -> Runtime:
     if settings.llm.enabled:
         try:
             runtime.voice = VoiceService(settings.llm)
+            runtime.see_act = make_see_act(runtime, settings.llm)
         except VoiceError as exc:
             runtime.agent_error = str(exc)
         try:
@@ -338,27 +341,22 @@ VOICE_COMMANDS = {
 }
 
 
-def follow_pointing(root) -> dict:
-    """Run the one-shot pointing follower (perception venv); returns its summary."""
-    import json
-    import os
-    import subprocess
+def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
+    commands = runtime.commands
 
-    python = find_perception_python(root)
-    if python is None:
-        raise RobotError("找不到 .venv_perception，无法识别手指方向。")
-    env = dict(os.environ, PYTHONPATH=str(root), PYTHONIOENCODING="utf-8")
-    try:
-        done = subprocess.run(
-            [str(python), "-m", "jarvis.perception.follow_point"],
-            cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=40,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RobotError("跟随手指超时。") from exc
-    for line in reversed(done.stdout.splitlines()):
-        if line.startswith("{"):
-            return json.loads(line)
-    raise RobotError("跟随手指的程序没有正常结束。")
+    def move(offsets: dict) -> None:
+        if commands.home is None:
+            commands.home = runtime.arm.positions()
+        commands.move_and_wait(offsets)
+
+    return SeeActLoop(
+        runtime.voice.client,
+        llm.vision_model,
+        frame=runtime.camera.jpeg,
+        pose=commands.pose_text,
+        move=move,
+        stopped=lambda: runtime.arm.stopped,
+    )
 
 
 def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
@@ -394,25 +392,15 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)
         return (intent.say or "好。"), "move"
-    if intent.tool == "look_where_pointing":
+    if intent.tool == "see_and_act":
+        if runtime.see_act is None:
+            return "看画面的功能还没准备好。", None
         if runtime.arm.status().get("smooth_tracking"):
             raise RobotError("跟踪还在运行，请先停止跟踪。")
-        if runtime.commands.home is None:
-            runtime.commands.home = runtime.arm.positions()
-        followed = follow_pointing(runtime.settings.root)
-        if followed.get("pointing_frames", 0) == 0:
-            return "我没看到你在用手指指方向。请把手伸到我的摄像头前，用食指指着，再说一次。", "look"
-        question = intent.args.get("question") or "用户用手指指的方向，桌上有什么？"
-        answer = runtime.voice.look(
-            question + "（摄像头已经顺着用户手指的方向转过去了，请描述现在画面里最可能被指着的东西。）",
-            runtime.camera.jpeg(),
-        )
-        runtime.voice.remember("（顺着手指看了一眼）", answer)
-        return answer, "look"
-    if intent.tool == "look":
-        answer = runtime.voice.look(intent.args.get("question") or "你看到了什么？", runtime.camera.jpeg())
-        runtime.voice.remember("（看了一眼画面）", answer)
-        return answer, "look"
+        task = str(intent.args.get("task") or "").strip() or "看看画面里有什么"
+        voice = runtime.voice
+        runtime.see_act.start(task, on_done=lambda final: voice.remember(f"（看着画面做：{task}）", final))
+        return (intent.say or "我看看。"), "see_act"
     return intent.say or "嗯。", None
 
 
@@ -424,6 +412,7 @@ async def voice_state(request: Request) -> dict:
         "error": runtime.agent_error,
         "moving": runtime.commands.moving,
         "motion_error": runtime.commands.last_error,
+        "see_act": runtime.see_act.snapshot() if runtime.see_act else None,
     }
 
 
