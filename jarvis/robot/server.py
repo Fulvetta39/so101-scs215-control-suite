@@ -20,7 +20,7 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
-from .watcher import WatchRunner
+from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, parse
 from .voice import VoiceError, VoiceService
 
@@ -338,6 +338,29 @@ VOICE_COMMANDS = {
 }
 
 
+def follow_pointing(root) -> dict:
+    """Run the one-shot pointing follower (perception venv); returns its summary."""
+    import json
+    import os
+    import subprocess
+
+    python = find_perception_python(root)
+    if python is None:
+        raise RobotError("找不到 .venv_perception，无法识别手指方向。")
+    env = dict(os.environ, PYTHONPATH=str(root), PYTHONIOENCODING="utf-8")
+    try:
+        done = subprocess.run(
+            [str(python), "-m", "jarvis.perception.follow_point"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=40,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RobotError("跟随手指超时。") from exc
+    for line in reversed(done.stdout.splitlines()):
+        if line.startswith("{"):
+            return json.loads(line)
+    raise RobotError("跟随手指的程序没有正常结束。")
+
+
 def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
     """Run one understood intent. Returns (what to say, command kind)."""
     commands = runtime.commands
@@ -371,6 +394,21 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)
         return (intent.say or "好。"), "move"
+    if intent.tool == "look_where_pointing":
+        if runtime.arm.status().get("smooth_tracking"):
+            raise RobotError("跟踪还在运行，请先停止跟踪。")
+        if runtime.commands.home is None:
+            runtime.commands.home = runtime.arm.positions()
+        followed = follow_pointing(runtime.settings.root)
+        if followed.get("pointing_frames", 0) == 0:
+            return "我没看到你在用手指指方向。请把手伸到我的摄像头前，用食指指着，再说一次。", "look"
+        question = intent.args.get("question") or "用户用手指指的方向，桌上有什么？"
+        answer = runtime.voice.look(
+            question + "（摄像头已经顺着用户手指的方向转过去了，请描述现在画面里最可能被指着的东西。）",
+            runtime.camera.jpeg(),
+        )
+        runtime.voice.remember("（顺着手指看了一眼）", answer)
+        return answer, "look"
     if intent.tool == "look":
         answer = runtime.voice.look(intent.args.get("question") or "你看到了什么？", runtime.camera.jpeg())
         runtime.voice.remember("（看了一眼画面）", answer)

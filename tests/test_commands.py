@@ -167,3 +167,31 @@ def test_go_home_undoes_moves(tmp_path: Path) -> None:
     assert runner.offsets_from_home() == {}
     assert arm.positions()["shoulder_pan"] == pytest.approx(start["shoulder_pan"], abs=0.5)
     arm.disconnect()
+
+
+def test_look_where_pointing_needs_a_pointing_hand(monkeypatch, tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from jarvis.robot import server
+    from jarvis.robot.voice import Intent
+
+    config = tmp_path / "server.toml"
+    config.write_text(
+        '[robot]\nbackend = "mock"\nposes_file = "poses.json"\nskills_file = "skills.json"\n'
+        '[camera]\nbackend = "demo"\n[llm]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SO101_CONFIG", str(config))
+    looked = []
+    monkeypatch.setattr(server, "follow_pointing", lambda root: {"pointing_frames": 0})
+    with TestClient(server.app) as client:
+        runtime = client.app.state.runtime
+        runtime.voice = SimpleNamespace(
+            look=lambda q, jpeg: looked.append(q) or "桌上有一个红色方块。",
+            remember=lambda a, b: None,
+        )
+        reply, _ = server._act(runtime, Intent("look_where_pointing", "我看看", {}))
+        assert "没看到" in reply and not looked
+        monkeypatch.setattr(server, "follow_pointing", lambda root: {"pointing_frames": 12, "steps": 3})
+        reply, kind = server._act(runtime, Intent("look_where_pointing", "我看看", {}))
+        assert reply == "桌上有一个红色方块。" and kind == "look" and looked

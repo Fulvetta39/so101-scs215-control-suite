@@ -35,6 +35,7 @@ SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂。腕部�
 - 要转到/抬到/低到某个方向并停在那里（“向左转 20 度”“抬头”“往下看一点”）→ move，不会自动回原位。
 - “转回来”“回到原位”“恢复原样”→ go_home。
 - 问你看到了什么、面前有什么、这是什么 → look。
+- 让你看他手指指的方向/地方（“看我指的这里”“我指的方向有什么”）→ look_where_pointing，会先跟着手指转过去再看。
 - 其余聊天、提问、做不到的事（比如抓取物体）→ reply，如实说明并告诉对方可以怎么教你。
 
 perform_motion 的关节（单位：度，相对当前姿态，每个关节 ±35 以内）：
@@ -96,6 +97,11 @@ TOOLS = [
             "type": "object",
             "properties": {joint: {"type": "number"} for joint in ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")},
         },
+    ),
+    _tool(
+        "look_where_pointing",
+        "先跟着用户的手指方向把摄像头转过去，再看一眼回答。say 写“我看看你指的地方”之类。",
+        question={"type": "string"},
     ),
     _tool("go_home", "回到最开始的姿态（撤销之前所有 move）。"),
     _tool("look", "看一眼摄像头画面再回答。say 写“我看一下”之类。", question={"type": "string"}),
