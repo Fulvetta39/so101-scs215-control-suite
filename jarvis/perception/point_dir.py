@@ -29,7 +29,9 @@ def main() -> int:
 
     sx = sy = 0.0
     frames = pointing = 0
-    with PerceptionPipeline(hand_confidence=0.35) as pipeline:
+    # mirror=False: the pipeline flips frames by default (selfie view), which
+    # would swap left and right here.
+    with PerceptionPipeline(hand_confidence=0.35, mirror=False) as pipeline:
         started = time.monotonic()
         while (now := time.monotonic() - started) < args.seconds or (pointing == 0 and now < args.seconds * 2):
             try:
