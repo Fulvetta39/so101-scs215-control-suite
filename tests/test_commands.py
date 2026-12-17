@@ -317,3 +317,31 @@ def test_pointing_task_turns_along_the_finger_before_asking_the_model() -> None:
     assert loop.run("看看我手指的这个方向桌上有什么") == "那边有一本书。"
     assert moves and moves[0]["shoulder_pan"] < 0
     assert "程序已经先" in sent[0][1]["content"][1]["text"]
+
+
+def test_hand_teach_then_name_it_by_voice(monkeypatch, tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from jarvis.robot import server
+    from jarvis.robot.voice import Intent
+
+    config = tmp_path / "server.toml"
+    config.write_text(
+        '[robot]\nbackend = "mock"\nposes_file = "poses.json"\nskills_file = "skills.json"\n'
+        '[camera]\nbackend = "demo"\n[llm]\nenabled = false\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SO101_CONFIG", str(config))
+    with TestClient(server.app) as client:
+        runtime = client.app.state.runtime
+        base = runtime.arm.positions()
+        reply, kind = server._act(runtime, Intent("start_hand_teach", "我已经卸力了，请扶好我。", {}))
+        assert kind == "teach" and runtime.teacher.teaching
+        # Pretend the operator swung the base back and forth while teaching.
+        with runtime.teacher._state_lock:
+            runtime.teacher._frames = [
+                {**base, "shoulder_pan": base["shoulder_pan"] + 10 * ((i % 20) / 20)} for i in range(60)
+            ]
+        reply, kind = server._act(runtime, Intent("save_new_action", "好", {"name": "打招呼"}))
+        assert kind == "save" and "打招呼" in reply
+        assert not runtime.teacher.teaching and "打招呼" in runtime.teacher.store.names()

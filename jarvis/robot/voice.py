@@ -28,7 +28,10 @@ SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂。腕部�
 用户可能说口语、繁体字或语音识别有错别字，请按意思理解。每次必须调用且只调用一个工具，并在 say 里写一两句自然的中文口语（简体，适合朗读，不要列表和表情）。
 
 怎么选工具：
-- 想教新动作、“看我做”“重录”→ record_new_action。
+- 想教新动作、“看我做”“重录”→ record_new_action（用摄像头看用户示范）。
+- “我手把手教你”“我扶着你教”“我来掰着教你”→ start_hand_teach（会卸力，用户扶着机械臂示范）。say 里提醒用户扶好机械臂，教完说“好了”。
+- 正在手把手示教时，用户说“好了/教完了/可以了”→ finish_hand_teach；直接说“这个叫××”“记住，这叫××”→ save_new_action（程序会先结束示教再保存）。
+- 有未保存的动作时，“这个叫××”“这个动作叫××”“记住这叫××”都是要存起来 → save_new_action。
 - 有未保存的动作时，“播放/再来一遍/刚才那个/看看” → play_new_action；“存起来，叫××”→ save_new_action；“不要了”→ discard_new_action。
 - 动作名称一律写成简体字（用户说“點頭”就写“点头”）。
 - 要做动作库里已有的动作（名字可能说得不完全一样，选最接近的）→ play_action。
@@ -82,6 +85,8 @@ KEYFRAME = {
 TOOLS = [
     _tool("reply", "只说话，不做动作。"),
     _tool("record_new_action", "用摄像头看用户示范 5 秒，录一个新动作（3 秒后开始）。"),
+    _tool("start_hand_teach", "卸力，开始记录用户手把手掰着机械臂示范的动作。"),
+    _tool("finish_hand_teach", "结束手把手示教，把示范的动作留作还没保存的新动作。"),
     _tool("play_new_action", "回放刚录好或刚编排好、还没保存的动作。"),
     _tool("save_new_action", "把刚录好或刚编排好的动作存进动作库。", name=NAME),
     _tool("discard_new_action", "丢弃刚录好或刚编排好的动作。"),
@@ -155,8 +160,11 @@ class VoiceService:
             raise VoiceError(f"语音识别失败：{exc}") from exc
         return (response.choices[0].message.content or "").strip()
 
-    def understand(self, text: str, library: list[str], has_draft: bool, away: dict | None = None) -> Intent:
+    def understand(
+        self, text: str, library: list[str], has_draft: bool, away: dict | None = None, teaching: bool = False
+    ) -> Intent:
         state = (
+            ("正在手把手示教（已卸力，用户扶着机械臂）。" if teaching else "") +
             f"动作库：{'、'.join(library) if library else '空'}。"
             f"{'有一个刚录好/编排好、还没保存的动作。' if has_draft else '没有未保存的动作。'}"
             f"相对原位：{away if away else '在原位'}（度）。"

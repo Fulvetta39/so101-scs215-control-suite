@@ -246,6 +246,15 @@ class SkillTeacher:
             "duration_s": skill["duration_s"],
         }
 
+    def stop_to_draft(self) -> dict[str, object]:
+        """End a hand-guided demonstration and keep it as the unsaved draft."""
+        if not self.teaching and not self._frames:
+            raise RobotError("当前没有在手把手示教。")
+        frames = trim_idle(smooth_frames(self._finish_recording()))
+        if len(frames) < MIN_FRAMES:
+            raise RobotError("示教动作太短或几乎没有移动，没有录上。")
+        return self._keep_draft(frames, "taught")
+
     def cancel(self) -> dict[str, object]:
         if not self.teaching and not self._frames:
             return {"ok": True, "message": "当前没有在示教。"}
@@ -325,7 +334,7 @@ class SkillTeacher:
             "duration_s": duration,
             "frames": [{j: float(f[j]) for j in JOINTS} for f in frames],
         }
-        what = {"arm": "手臂动作", "hand": "手的动作"}.get(kind, "动作")
+        what = {"arm": "手臂动作", "hand": "手的动作", "taught": "你教的动作"}.get(kind, "动作")
         return {"ok": True, "message": f"录好了{what}，时长 {duration} 秒，还没保存。", "kind": kind, "duration_s": duration}
 
     def _require_draft(self) -> dict:

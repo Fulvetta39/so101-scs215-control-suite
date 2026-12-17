@@ -325,7 +325,9 @@ async def voice(
             away = await asyncio.to_thread(runtime.commands.offsets_from_home)
         except Exception:  # a flaky servo read must not cost the whole turn
             away = None
-        intent = await asyncio.to_thread(runtime.voice.understand, said, library, has_draft, away)
+        intent = await asyncio.to_thread(
+            runtime.voice.understand, said, library, has_draft, away, runtime.teacher.teaching
+        )
         reply, command = await asyncio.to_thread(_act, runtime, intent)
     except Exception as exc:
         LOGGER.warning("voice turn failed: %s", exc)
@@ -392,7 +394,19 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
         kind = VOICE_COMMANDS[intent.tool]
         message = commands.run(Command(kind))
         return (message if kind == "record" else intent.say or message), kind
+    if intent.tool == "start_hand_teach":
+        if runtime.teacher.teaching:
+            return "已经在手把手示教了，教完说“好了”。", None
+        if commands.moving:
+            raise RobotError("还在做上一个动作，请稍等。")
+        runtime.teacher.start()
+        return (intent.say or "我已经卸力了，请扶好我，教完说“好了”。"), "teach"
+    if intent.tool == "finish_hand_teach":
+        result = runtime.teacher.stop_to_draft()
+        return f"{result['message']}说“播放”看看，或者说“这个叫××”记下来。", "teach_done"
     if intent.tool == "save_new_action":
+        if runtime.teacher.teaching:
+            runtime.teacher.stop_to_draft()
         message = commands.run(Command("save", clean_name(name or "新动作")))
         return message, "save"
     if intent.tool == "play_action":
