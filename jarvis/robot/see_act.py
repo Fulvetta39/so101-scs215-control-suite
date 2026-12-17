@@ -46,6 +46,7 @@ SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂，摄像�
 你要通过一步步转动关节、看新画面，来完成用户的要求。每一步必须调用且只调用一个工具：
 - move：转动（单位度，相对当前姿态），转完会给你新画面。只有两个参数：turn_right（往右转，负数往左）、look_down（低头往下看，负数抬头往上看）。一次可以转很多度。
 - aim：把画面里某个东西转到画面正中间。只要给出它现在在画面里的位置 x、y（0～1000，左上角是 0,0，右下角是 1000,1000），转多少度由程序算，比你自己猜准确。
+- follow_finger：顺着用户手指在画面里的指向转过去 degrees 度。手指方向由手部识别程序精确测量，不用你判断左右。
 - finish：任务完成或做不到时，对用户说最后的话。
 
 要领：
@@ -56,7 +57,7 @@ SYSTEM = """你是“小臂”，一台放在桌上的 SO101 机械臂，摄像�
 - 想看桌面：look_down 用正数（20～40 度），再根据画面微调。
 - 状态里的关节名：shoulder_pan=左右，wrist_flex=低头/抬头，用来判断还能转多少。
 - 问的是手本身（比了几根手指、比的数字几、什么手势、手里拿着什么）：手在画面里就直接看手回答（finish），不要转；手不完整就用 aim 对准手。
-- 只有用户说“看我指的方向/地方”时，才是要你顺着手指去找：先判断手指指向画面哪一边、往上还是往下，再朝那边转。手离开画面是正常的，继续朝那边找，直到看到被指的那片桌面和上面的东西。
+- 只有用户说“看我指的方向/地方”时，才是要你顺着手指去找：第一步必须用 follow_finger（一般 30～40 度），不要自己判断手指朝哪边（人的右边在画面里是左边，很容易弄反）。转完手离开画面是正常的；如果还没看到被指的那片桌面，可以再 follow_finger 一次（程序会沿用上次测到的方向），或者用 move 微调，直到看到被指的东西。
 - 每步的 say 用一句很短的简体中文口语，说你在干什么（会显示给用户），finish 的 say 是最终回答，一两句，适合朗读。
 - 不要编造画面里没有的东西；看不清就说看不清。"""
 
@@ -94,6 +95,18 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "follow_finger",
+            "description": "测量用户手指在画面里的指向，并顺着这个方向转 degrees 度。",
+            "parameters": {
+                "type": "object",
+                "properties": {"say": SAY, "degrees": {"type": "number", "description": "沿手指方向转多少度，一般 30～40"}},
+                "required": ["say", "degrees"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "finish",
             "description": "结束，对用户说最终回答。",
             "parameters": {"type": "object", "properties": {"say": SAY}, "required": ["say"]},
@@ -122,6 +135,7 @@ class SeeActLoop:
         pose: Callable[[], str],
         move: Callable[[dict], None],
         stopped: Callable[[], bool],
+        pointing: Callable[[], dict] | None = None,
         max_steps: int = 10,
         settle_s: float = 0.5,
     ):
@@ -131,6 +145,7 @@ class SeeActLoop:
         self.pose = pose
         self.move = move
         self.stopped = stopped
+        self.pointing = pointing
         self.max_steps = max_steps
         self.settle_s = settle_s
         self.state = SeeActState()
@@ -182,6 +197,7 @@ class SeeActLoop:
             on_done(final)
 
     def run(self, task: str) -> str:
+        finger: tuple[float, float] | None = None  # last measured image direction
         messages: list[dict] = [
             {"role": "system", "content": SYSTEM},
             {
@@ -214,10 +230,18 @@ class SeeActLoop:
             say = str(args.pop("say", "") or "").strip()
             name = call.function.name
             LOGGER.info("see_act step %d: %s %s", step + 1, name, {k: v for k, v in args.items()})
-            if name not in ("move", "aim"):
+            if name not in ("move", "aim", "follow_finger"):
                 return say or "好了。"
             centered_note = ""
-            if name == "aim":
+            if name == "follow_finger":
+                measured = self.pointing() if self.pointing else {"found": False}
+                if measured.get("found"):
+                    finger = (float(measured["dx"]), float(measured["dy"]))
+                if finger is None:
+                    offsets, centered_note = {}, "没测到手指在指方向（手要在画面里，伸直食指）。"
+                else:
+                    offsets, centered_note = finger_offsets(finger, args.get("degrees", 30))
+            elif name == "aim":
                 offsets, centered_note = aim_offsets(args)
             else:
                 offsets = directions_to_joints(args)
@@ -264,6 +288,22 @@ PAN_DEG_PER_WIDTH = 55.0
 FLEX_DEG_PER_HEIGHT = 35.0
 AIM_GAIN = 0.85
 CENTER_TOLERANCE = 0.08  # fraction of the image
+
+
+def finger_offsets(direction: tuple[float, float], degrees) -> tuple[dict[str, float], str]:
+    """Turn `degrees` along the finger's image direction (+x image right, +y down)."""
+    try:
+        size = max(5.0, min(60.0, float(degrees)))
+    except (TypeError, ValueError):
+        size = 30.0
+    dx, dy = direction
+    offsets = {}
+    if abs(dx) > 0.15:
+        offsets["shoulder_pan"] = size * dx  # + pan = toward image right
+    if abs(dy) > 0.15:
+        offsets["wrist_flex"] = size * dy * 0.7  # + flex = look down; tilt range is smaller
+    side = ("画面左" if dx < -0.15 else "画面右" if dx > 0.15 else "") + ("下方" if dy > 0.15 else "上方" if dy < -0.15 else "")
+    return offsets, f"手指指向{side or '正前方'}，已顺着转过去。"
 
 
 def aim_offsets(args: dict) -> tuple[dict[str, float], str]:

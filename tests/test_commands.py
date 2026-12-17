@@ -284,3 +284,20 @@ def test_see_act_aim_moves_then_finishes() -> None:
     assert len(moves) == 1 and moves[0]["shoulder_pan"] > 0
     tool_results = [m["content"] for m in sent[-1] if m.get("role") == "tool"]
     assert "已经在画面中央" in tool_results[-1]
+
+
+def test_follow_finger_uses_the_measured_direction() -> None:
+    from jarvis.robot.see_act import SeeActLoop
+
+    client, sent = _fake_vision([
+        ("follow_finger", {"say": "顺着你的手指看", "degrees": 30}),
+        ("follow_finger", {"say": "再往那边一点", "degrees": 10}),
+        ("finish", {"say": "那边有一个杯子。"}),
+    ])
+    moves = []
+    measured = iter([{"found": True, "dx": -0.8, "dy": 0.6}, {"found": False}])
+    loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
+                      stopped=lambda: False, pointing=lambda: next(measured), settle_s=0)
+    assert loop.run("看看我指的地方") == "那边有一个杯子。"
+    assert moves[0]["shoulder_pan"] < 0 and moves[0]["wrist_flex"] > 0  # image left-down
+    assert moves[1]["shoulder_pan"] < 0  # hand gone: keeps the last direction

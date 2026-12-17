@@ -21,7 +21,7 @@ from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
 from .see_act import SeeActLoop, directions_to_joints
-from .watcher import WatchRunner
+from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, parse, short_error
 from .voice import VoiceError, VoiceService
 
@@ -355,7 +355,33 @@ def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
         pose=commands.pose_text,
         move=move,
         stopped=lambda: runtime.arm.stopped,
+        pointing=lambda: measure_pointing(runtime.settings.root),
     )
+
+
+def measure_pointing(root) -> dict:
+    """Finger direction in the camera image, from the hand model (perception venv)."""
+    import json
+    import os
+    import subprocess
+
+    python = find_perception_python(root)
+    if python is None:
+        return {"found": False}
+    env = dict(os.environ, PYTHONPATH=str(root), PYTHONIOENCODING="utf-8")
+    try:
+        done = subprocess.run(
+            [str(python), "-m", "jarvis.perception.point_dir"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        return {"found": False}
+    for line in reversed(done.stdout.splitlines()):
+        if line.startswith("{"):
+            result = json.loads(line)
+            LOGGER.info("finger direction: %s", result)
+            return result
+    return {"found": False}
 
 
 def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
