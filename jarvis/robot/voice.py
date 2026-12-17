@@ -131,10 +131,15 @@ class VoiceService:
             raise VoiceError(f"未设置 {self.settings.api_key_env}，请在 .env 里填入 API Key。")
         return OpenAI(api_key=key, base_url=self.settings.base_url, timeout=30)
 
+    def _fast(self):
+        """Short timeout, one retry: a stuck request should fail in seconds, not minutes."""
+        with_options = getattr(self.client, "with_options", None)
+        return with_options(timeout=12, max_retries=1) if with_options else self.client
+
     def transcribe(self, wav: bytes) -> str:
         audio = base64.b64encode(wav).decode("ascii")
         try:
-            response = self.client.chat.completions.create(
+            response = self._fast().chat.completions.create(
                 model=self.settings.asr_model,
                 messages=[
                     {
@@ -160,7 +165,7 @@ class VoiceService:
         messages.extend(self.history)
         messages.append({"role": "user", "content": text})
         try:
-            response = self.client.chat.completions.create(
+            response = self._fast().chat.completions.create(
                 model=self.settings.chat_model,
                 messages=messages,
                 tools=TOOLS,

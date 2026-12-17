@@ -301,7 +301,8 @@ async def voice(
         try:
             said = await asyncio.to_thread(runtime.voice.transcribe, wav)
         except VoiceError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            LOGGER.warning("speech recognition failed: %s", exc)
+            return {"heard": "", "reply": "语音识别超时了，请再说一次，或者直接打字。", "command": None, "error": True}
     if not said:
         return {"heard": "", "reply": "没听清，可以再说一次吗？", "command": None}
     teacher = runtime.teacher
