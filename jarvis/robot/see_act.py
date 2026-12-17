@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import json
 import threading
 import time
@@ -198,13 +199,29 @@ class SeeActLoop:
 
     def run(self, task: str) -> str:
         finger: tuple[float, float] | None = None  # last measured image direction
+        LOGGER.info("see_act task: %s", task)
+        first_note = ""
+        if self.pointing and is_pointing_task(task):
+            # Don't leave the first turn to the model: it confuses the person's
+            # right with image right. Measure and turn along the finger first.
+            measured = self.pointing()
+            if measured.get("found"):
+                finger = (float(measured["dx"]), float(measured["dy"]))
+                offsets, first_note = finger_offsets(finger, 35)
+                self._add("step", "顺着你的手指看过去")
+                if offsets:
+                    self.move(offsets)
+                    time.sleep(self.settle_s)
+                first_note = f"（程序已经先{first_note}这是转过去之后的画面。）"
+            else:
+                first_note = "（程序没测到手指在指方向。）"
         messages: list[dict] = [
             {"role": "system", "content": SYSTEM},
             {
                 "role": "user",
                 "content": [
                     self._image(),
-                    {"type": "text", "text": f"用户说：{task}\n当前关节：{self.pose()}"},
+                    {"type": "text", "text": f"用户说：{task}{first_note}\n当前关节：{self.pose()}"},
                 ],
             },
         ]
@@ -288,6 +305,15 @@ PAN_DEG_PER_WIDTH = 55.0
 FLEX_DEG_PER_HEIGHT = 35.0
 AIM_GAIN = 0.85
 CENTER_TOLERANCE = 0.08  # fraction of the image
+
+
+_POINTING = re.compile(r"(指的|指着|指向|指过去|指这|指那|手指.*方向|我指)")
+_GESTURE = re.compile(r"(比的|比了|比个|比划|手势|几根|数字)")
+
+
+def is_pointing_task(task: str) -> bool:
+    """"看看我指的地方" yes; "我比的数字几" no."""
+    return bool(_POINTING.search(task)) and not _GESTURE.search(task)
 
 
 def finger_offsets(direction: tuple[float, float], degrees) -> tuple[dict[str, float], str]:

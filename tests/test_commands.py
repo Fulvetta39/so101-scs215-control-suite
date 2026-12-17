@@ -298,6 +298,21 @@ def test_follow_finger_uses_the_measured_direction() -> None:
     measured = iter([{"found": True, "dx": -0.8, "dy": 0.6}, {"found": False}])
     loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
                       stopped=lambda: False, pointing=lambda: next(measured), settle_s=0)
-    assert loop.run("看看我指的地方") == "那边有一个杯子。"
+    assert loop.run("帮我看一下那边") == "那边有一个杯子。"
     assert moves[0]["shoulder_pan"] < 0 and moves[0]["wrist_flex"] > 0  # image left-down
     assert moves[1]["shoulder_pan"] < 0  # hand gone: keeps the last direction
+
+
+def test_pointing_task_turns_along_the_finger_before_asking_the_model() -> None:
+    from jarvis.robot.see_act import SeeActLoop, is_pointing_task
+
+    assert is_pointing_task("看看我手指的这个方向桌上有什么")
+    assert is_pointing_task("我指的地方有什么")
+    assert not is_pointing_task("我手指比的数字几")
+    client, sent = _fake_vision([("finish", {"say": "那边有一本书。"})])
+    moves = []
+    loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
+                      stopped=lambda: False, pointing=lambda: {"found": True, "dx": -0.4, "dy": 0.9}, settle_s=0)
+    assert loop.run("看看我手指的这个方向桌上有什么") == "那边有一本书。"
+    assert moves and moves[0]["shoulder_pan"] < 0
+    assert "程序已经先" in sent[0][1]["content"][1]["text"]
