@@ -207,7 +207,7 @@ class CommandRunner:
         if exact:  # back home: aim at the stored pose, not rounded degrees
             offsets = {j: arm.to_degrees(j, self.home[j] - start[j]) for j in MOTION_JOINTS}
         biggest = max([abs(float(v)) for v in offsets.values()] + [10.0])
-        key = {**offsets, "seconds": min(3.0, max(0.6, biggest / 30.0))}
+        key = {**offsets, "seconds": min(2.5, max(0.4, biggest / 60.0))}
         frames = compose_motion([key], start, arm.to_units, arm.clamp_position, return_home=False)
         skill = {"rate_hz": 30.0, "frames": frames}
         self._play_in_background(lambda: self.teacher.play("移动", 1.0, _skill=skill), "移动")

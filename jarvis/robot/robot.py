@@ -349,9 +349,9 @@ class ArmController:
     """Joint-space controller with interpolation and conservative motion limits."""
 
     SMOOTH_RATE_HZ = 30.0
-    SMOOTH_MAX_VELOCITY = 10.0
-    SMOOTH_ACCELERATION = 30.0
-    SMOOTH_TARGET_LEAD = 2.0
+    SMOOTH_MAX_VELOCITY = 20.0
+    SMOOTH_ACCELERATION = 60.0
+    SMOOTH_TARGET_LEAD = 4.0
     SMOOTH_DEADBAND = 0.03
     # Follow-error watchdog: the 30 Hz loop is open-loop, so compare the
     # streamed command with the measured position a few times per second.
