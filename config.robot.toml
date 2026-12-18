@@ -16,6 +16,8 @@ max_turn_motion_degrees = 120.0
 # control_units_per_degree is only used with degree_conversion = "fixed"
 # (the pre-2026-11-27 behaviour, which under-turned every joint).
 degree_conversion = "calibration"
+# 小贾 looks at the person with the midterm face tracker while idle.
+face_follow = true
 control_units_per_degree = 0.6666667
 
 [robot.joint_limits]

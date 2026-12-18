@@ -31,6 +31,8 @@ class RobotSettings:
     # "calibration": derive units per real degree from each joint's LeRobot
     # calibration range (SCS215: 1024 steps = 300 degrees).
     degree_conversion: str = "fixed"
+    # Idle face following (midterm tracker as a child process; real arm only).
+    face_follow: bool = False
     joint_limits: dict[str, tuple[float, float]] = field(
         default_factory=lambda: {
             "shoulder_pan": (-100.0, 100.0),

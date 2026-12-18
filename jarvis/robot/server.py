@@ -4,6 +4,7 @@ from typing import Literal
 
 import asyncio
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
+from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower
 from .see_act import SeeActLoop, directions_to_joints
 from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, parse, short_error
@@ -39,6 +41,7 @@ class Runtime:
     commands: CommandRunner | None = None
     voice: VoiceService | None = None
     see_act: SeeActLoop | None = None
+    face_follow: FaceFollower | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
     servo_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -116,6 +119,9 @@ def build_runtime(settings: Settings) -> Runtime:
         runtime.startup_errors.append(f"机械臂连接失败：{exc}")
         LOGGER.exception("Robot startup failed")
 
+    if settings.robot.face_follow and settings.robot.backend != "mock":
+        runtime.face_follow = FaceFollower(settings.root, lambda: _busy(runtime))
+
     if settings.llm.enabled:
         try:
             runtime.voice = VoiceService(settings.llm)
@@ -142,12 +148,49 @@ def runtime_from_request(request: Request) -> Runtime:
     return request.app.state.runtime
 
 
+def _busy(runtime: Runtime) -> bool:
+    """小贾 is doing something, so face following must keep its hands off."""
+    status = runtime.arm.status()
+    return bool(
+        status.get("stopped")
+        or status.get("torque_off")
+        or (runtime.commands is not None and runtime.commands.moving)
+        or (runtime.teacher is not None and runtime.teacher.teaching)
+        or (runtime.watcher is not None and runtime.watcher.running)
+        or (runtime.see_act is not None and runtime.see_act.running)
+    )
+
+
+def _quiet_follow(runtime: Runtime, seconds: float = STAY_AFTER_MOTION_S) -> None:
+    """Pause face following before 小贾 does something else with the arm."""
+    if runtime.face_follow is None:
+        return
+    runtime.face_follow.hold(seconds)
+    if runtime.arm.status().get("smooth_tracking"):
+        runtime.arm.stop_smooth_tracking()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = load_settings()
     runtime = await asyncio.to_thread(build_runtime, settings)
     app.state.runtime = runtime
+    follow_timer = None
+    if runtime.face_follow is not None and runtime.arm.status()["connected"]:
+        # Give the server a moment to accept /api/frame before the tracker asks.
+        def start_follow() -> None:
+            error = runtime.face_follow.start()
+            if error:
+                runtime.startup_errors.append(error)
+
+        follow_timer = threading.Timer(3.0, start_follow)
+        follow_timer.daemon = True
+        follow_timer.start()
     yield
+    if follow_timer is not None:
+        follow_timer.cancel()
+    if runtime.face_follow is not None:
+        await asyncio.to_thread(runtime.face_follow.stop)
     runtime.watcher.stop()
     await asyncio.to_thread(runtime.camera.stop)
     if runtime.arm.status()["connected"]:
@@ -312,6 +355,8 @@ async def voice(
     quick = parse(said, library, has_draft)
     if quick is not None and quick.kind == "stop":
         return {"heard": said, "reply": await asyncio.to_thread(runtime.commands.run, quick), "command": "stop"}
+    if quick is not None:
+        await asyncio.to_thread(_quiet_follow, runtime)
     if runtime.voice is None:
         if quick is None:
             return {"heard": said, "reply": "语音服务未就绪，只能听懂固定的说法。", "command": None}
@@ -390,6 +435,20 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
     """Run one understood intent. Returns (what to say, command kind)."""
     commands = runtime.commands
     name = str(intent.args.get("name", "")).strip()
+    follower = runtime.face_follow
+    if intent.tool == "look_at_me":
+        if follower is not None and follower.running:
+            follower.resume()
+            return (intent.say or "好，我看着你。"), "follow"
+        intent = type(intent)("see_and_act", intent.say, {"task": "看着我，把我的脸放到画面中间"})
+    if intent.tool == "stop_looking":
+        if follower is not None:
+            follower.pause()
+            if runtime.arm.status().get("smooth_tracking"):
+                runtime.arm.stop_smooth_tracking()
+        return (intent.say or "好，我不盯着你了。"), "unfollow"
+    if intent.tool != "reply":
+        _quiet_follow(runtime, STAY_AFTER_LOOK_S if intent.tool in ("move", "see_and_act") else STAY_AFTER_MOTION_S)
     if intent.tool in VOICE_COMMANDS:
         kind = VOICE_COMMANDS[intent.tool]
         message = commands.run(Command(kind))
@@ -452,6 +511,7 @@ async def voice_state(request: Request) -> dict:
         "moving": runtime.commands.moving,
         "motion_error": runtime.commands.last_error,
         "see_act": runtime.see_act.snapshot() if runtime.see_act else None,
+        "face_follow": runtime.face_follow.status() if runtime.face_follow else None,
     }
 
 
@@ -504,8 +564,15 @@ async def servo(request: Request, correction: ServoCorrection) -> dict:
 
 
 @app.post("/api/servo/smooth")
-async def servo_smooth(request: Request, correction: ServoCorrection) -> dict:
+async def servo_smooth(request: Request, correction: ServoCorrection, follow: str | None = None) -> dict:
     runtime = runtime_from_request(request)
+    follower = runtime.face_follow
+    if follower is not None:
+        # Only 小贾's own face follower steers, and only while it is idle.
+        if follow != follower.token or not follower.allowed():
+            if runtime.arm.status().get("smooth_tracking") and not follower.allowed():
+                await asyncio.to_thread(runtime.arm.stop_smooth_tracking)
+            return {"ok": True, "ignored": True}
     allowed = {"shoulder_pan", "shoulder_lift", "wrist_flex"}
     if not set(correction.deltas).issubset(allowed):
         raise HTTPException(status_code=400, detail="平滑伺服只允许规定的关节。")
@@ -638,6 +705,7 @@ async def watch_start(request: Request, body: WatchRequest) -> dict:
     runtime = runtime_from_request(request)
     if runtime.teacher.teaching:
         raise HTTPException(status_code=409, detail="示教中不能同时观察。")
+    await asyncio.to_thread(_quiet_follow, runtime)
     if runtime.arm.status().get("smooth_tracking"):
         raise HTTPException(status_code=409, detail="跟踪还在运行，摄像头会动。请先停止跟踪。")
     try:
