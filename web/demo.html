@@ -154,19 +154,16 @@
 
     <script>
       const $ = (id) => document.getElementById(id);
-      const VISION = "http://127.0.0.1:8768";
 
-      // Camera: the vision service's annotated stream; fall back to raw frames.
+      // Camera: the plain picture, no boxes or numbers drawn on it.
       const video = $("video");
-      let polling = null;
-      video.onerror = () => {
-        if (polling) return;
-        video.onerror = null;
-        const tick = () => { video.src = `/api/frame?t=${Date.now()}`; };
-        tick();
-        polling = setInterval(tick, 200);
-      };
-      video.src = `${VISION}/stream`;
+      let waiting = false;
+      video.onload = video.onerror = () => { waiting = false; };
+      setInterval(() => {
+        if (waiting) return;
+        waiting = true;
+        video.src = `/api/frame?t=${Date.now()}`;
+      }, 100);
 
       // Arm state and the always-visible stop controls.
       async function refreshStatus() {
