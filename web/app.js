@@ -65,7 +65,7 @@ function addMessage(role, text, actions = []) {
   const author = document.createElement("div");
   author.className = "message-author";
   const name = document.createElement("span");
-  name.textContent = role === "assistant" ? "小臂" : "你";
+  name.textContent = role === "assistant" ? "小贾" : "你";
   const time = document.createElement("time");
   time.textContent = new Date().toLocaleTimeString("zh-CN", {
     hour: "2-digit",
