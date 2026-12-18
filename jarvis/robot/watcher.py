@@ -9,6 +9,7 @@ Watching never moves the arm; the program only saves a skill.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from .robot import RobotError
+
+LOGGER = logging.getLogger(__name__)
 
 MODES = {
     "auto": "jarvis.perception.watch",
@@ -87,8 +90,11 @@ class WatchRunner:
 
     def _read(self, process: subprocess.Popen) -> None:
         assert process.stdout is not None
+        tail: deque[str] = deque(maxlen=12)  # unfiltered, for the log on a crash
         for raw in process.stdout:
             line = raw.strip()
+            if line:
+                tail.append(line[:200])
             if not line or line.startswith(NOISE_PREFIXES) or line.startswith(("File ", "^")):
                 continue
             self._lines.append(line)
@@ -96,6 +102,7 @@ class WatchRunner:
                 self._result = line
         process.wait()
         if self._result is None and process.returncode not in (0, None):
+            LOGGER.warning("watcher exited %s; last output: %s", process.returncode, " | ".join(tail))
             self._result = "观察程序异常退出。" + (f"（{self._lines[-1]}）" if self._lines else "")
 
     def status(self) -> dict[str, object]:
