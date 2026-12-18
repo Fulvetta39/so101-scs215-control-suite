@@ -21,7 +21,7 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
-from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower
+from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower, face_visible, search_for_face
 from .see_act import SeeActLoop, directions_to_joints
 from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, looks_garbled, parse, short_error
@@ -441,6 +441,19 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
     if intent.tool == "look_at_me":
         if follower is not None and follower.running:
             follower.resume()
+            if follower.searching:
+                return (intent.say or "我在找你。"), "follow"
+            if not face_visible():
+                if runtime.arm.status().get("smooth_tracking"):
+                    runtime.arm.stop_smooth_tracking()
+                follower.searching = True
+                threading.Thread(
+                    target=search_for_face,
+                    args=(follower, commands.move_and_wait),
+                    kwargs={"stopped": lambda: bool(runtime.arm.status().get("stopped"))},
+                    daemon=True,
+                ).start()
+                return "我找找你在哪。", "follow"
             return (intent.say or "好，我看着你。"), "follow"
         intent = type(intent)("see_and_act", intent.say, {"task": "看着我，把我的脸放到画面中间"})
     if intent.tool == "stop_looking":

@@ -62,6 +62,7 @@ class FaceFollower:
         # Only our own child may steer: a tracker left over from an earlier
         # service (or the midterm script) does not know this token.
         self.token = secrets.token_hex(8)
+        self.searching = False  # search_for_face owns the base meanwhile
         self._process: subprocess.Popen | None = None
         self._lock = threading.Lock()
 
@@ -81,7 +82,7 @@ class FaceFollower:
             self.wanted = False
 
     def allowed(self) -> bool:
-        if not self.wanted:
+        if not self.wanted or self.searching:
             return False
         if self.busy():
             self.hold()  # and a moment more once the task ends
@@ -130,3 +131,49 @@ class FaceFollower:
             "wanted": self.wanted,
             "following": self.running and self.allowed(),
         }
+
+
+# --- "小贾！" with nobody in view: turn around until a face shows up ----------------
+
+SEARCH_PAN_DEG = (-35.0, 35.0, -70.0, 70.0, 0.0)  # targets relative to where the call came in
+LOOK_TIME_S = 1.0
+
+
+def face_visible(url: str = "http://127.0.0.1:8768/api/latest") -> bool:
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen(url, timeout=1.0) as response:
+            return int(json.load(response).get("face_count") or 0) > 0
+    except Exception:
+        return False
+
+
+def search_for_face(
+    follower: FaceFollower,
+    move: Callable[[dict], None],
+    *,
+    visible: Callable[[], bool] = face_visible,
+    stopped: Callable[[], bool] = lambda: False,
+    look_time_s: float = LOOK_TIME_S,
+) -> bool:
+    """Sweep the base left and right; hand over to face following once a face is seen."""
+    follower.searching = True
+    try:
+        here = 0.0
+        for target in (0.0, *SEARCH_PAN_DEG):
+            if stopped():
+                return False
+            if target != here:
+                move({"shoulder_pan": target - here})
+                here = target
+            deadline = time.monotonic() + look_time_s
+            while time.monotonic() < deadline:
+                if visible():
+                    return True
+                time.sleep(0.1)
+        return False
+    finally:
+        follower.searching = False
+        follower.resume()

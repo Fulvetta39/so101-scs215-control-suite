@@ -68,6 +68,7 @@ def test_voice_look_at_me_and_stop_looking(monkeypatch, tmp_path: Path) -> None:
     from jarvis.robot.voice import Intent
 
     server, client = _server(monkeypatch, tmp_path)
+    monkeypatch.setattr(server, "face_visible", lambda: True)
     with client:
         runtime = client.app.state.runtime
         follower = FaceFollower(tmp_path, lambda: False, command=[sys.executable, "-c", "import time; time.sleep(30)"])
@@ -82,3 +83,23 @@ def test_voice_look_at_me_and_stop_looking(monkeypatch, tmp_path: Path) -> None:
             assert not follower.allowed()  # stays where it was sent for a while
         finally:
             follower.stop()
+
+
+def test_search_turns_until_a_face_shows_up(tmp_path: Path) -> None:
+    from jarvis.robot.face_follow import search_for_face
+
+    follower = FaceFollower(tmp_path, lambda: False)
+    moves: list[dict] = []
+    seen = iter([False] * 3 + [True] * 100)
+    found = search_for_face(follower, moves.append, visible=lambda: next(seen), look_time_s=0.2)
+    assert found and moves and moves[0]["shoulder_pan"] == -35.0
+    assert not follower.searching and follower.allowed()
+
+
+def test_search_gives_up_and_comes_back(tmp_path: Path) -> None:
+    from jarvis.robot.face_follow import search_for_face
+
+    follower = FaceFollower(tmp_path, lambda: False)
+    moves: list[dict] = []
+    assert not search_for_face(follower, moves.append, visible=lambda: False, look_time_s=0.01)
+    assert sum(m["shoulder_pan"] for m in moves) == 0.0  # back where it started
