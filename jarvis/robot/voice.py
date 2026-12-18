@@ -32,6 +32,7 @@ SYSTEM = """你是“小贾”，一台放在桌上的 SO101 机械臂。腕部�
 - 有未保存的动作时，“这个叫××”“这个动作叫××”“记住这叫××”都是要存起来 → save_new_action。
 - 有未保存的动作时，用户明确说“播放/回放/再来一遍/把刚才那个做一下” → play_new_action；“存起来，叫××”→ save_new_action；“不要了”→ discard_new_action。有未保存的动作不代表每句话都是要播放：别的要求照常按意思选工具。
 - 语音识别常有同音错字，先按读音猜原意再选，比如“相和/像机”=相机，“水瓶”=水平。猜不出意思就用 reply 问一句，绝不要用播放之类的动作去凑。
+- 只按用户这一句话的意思行动。这句话看不懂、像乱码或和上下文对不上时，用 reply 问一句，绝不能从之前的对话里挑一个任务来执行，也绝不能让机械臂动。
 - “把摄像头/相机转成水平”“平视”“看正前方”是要把摄像头调到水平朝前 → see_and_act（看着画面调）。
 - 动作名称一律写成简体字（用户说“點頭”就写“点头”）。
 - 要做动作库里已有的动作（名字可能说得不完全一样，选最接近的）→ play_action。
@@ -173,7 +174,11 @@ class VoiceService:
         )
         messages = [{"role": "system", "content": SYSTEM + "\n\n当前状态：" + state}]
         messages.extend(self.history)
-        messages.append({"role": "user", "content": text})
+        messages.append({
+            "role": "user",
+            "content": f"用户这一句：「{text}」\n（只按这一句的意思选工具。前面的对话只用来理解“再来一遍/刚才那个”这类指代；"
+            "这一句本身没有明确要求时，用 reply 问清楚，不要重复执行之前的任务。）",
+        })
         try:
             response = self._fast().chat.completions.create(
                 model=self.settings.chat_model,

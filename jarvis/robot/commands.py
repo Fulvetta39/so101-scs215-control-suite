@@ -52,6 +52,18 @@ def short_error(exc: BaseException | str) -> str:
     return text
 
 
+def looks_garbled(text: str) -> bool:
+    """Mojibake or noise: too few real Chinese/English/digit characters to act on."""
+    text = text.strip()
+    if not text or "\ufffd" in text:
+        return True
+    readable = sum(
+        1 for ch in text
+        if "\u4e00" <= ch <= "\u9fff" or (ch.isascii() and ch.isalnum()) or ch in "，。？！、 ,.?!～~"
+    )
+    return readable / len(text) < 0.6
+
+
 @dataclass(slots=True)
 class Command:
     kind: str  # stop, record, play_draft, save, ask_name, discard, play, list

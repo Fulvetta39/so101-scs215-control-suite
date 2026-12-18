@@ -345,3 +345,13 @@ def test_hand_teach_then_name_it_by_voice(monkeypatch, tmp_path: Path) -> None:
         reply, kind = server._act(runtime, Intent("save_new_action", "好", {"name": "打招呼"}))
         assert kind == "save" and "打招呼" in reply
         assert not runtime.teacher.teaching and "打招呼" in runtime.teacher.store.names()
+
+
+def test_garbled_input_is_not_acted_on() -> None:
+    from jarvis.robot.commands import looks_garbled
+
+    assert looks_garbled("±ð¿´ÎÒÁË")
+    assert looks_garbled("�����")
+    assert not looks_garbled("别看我了")
+    assert not looks_garbled("小贾，向左转20度")
+    assert not looks_garbled("look at me")

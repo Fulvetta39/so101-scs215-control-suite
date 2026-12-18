@@ -24,7 +24,7 @@ from .skills import SkillStore, SkillTeacher, clean_name
 from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower
 from .see_act import SeeActLoop, directions_to_joints
 from .watcher import WatchRunner, find_perception_python
-from .commands import MOTION_JOINTS, Command, CommandRunner, parse, short_error
+from .commands import MOTION_JOINTS, Command, CommandRunner, looks_garbled, parse, short_error
 from .voice import VoiceError, VoiceService
 
 LOGGER = logging.getLogger(__name__)
@@ -348,6 +348,8 @@ async def voice(
             return {"heard": "", "reply": "语音识别超时了，请再说一次，或者直接打字。", "command": None, "error": True}
     if not said:
         return {"heard": "", "reply": "没听清，可以再说一次吗？", "command": None}
+    if looks_garbled(said):
+        return {"heard": said, "reply": "没听清，可以再说一次吗？", "command": None}
     teacher = runtime.teacher
     library = teacher.store.names()
     has_draft = teacher.status()["draft"] is not None
