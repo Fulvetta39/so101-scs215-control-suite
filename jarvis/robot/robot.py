@@ -378,6 +378,9 @@ class ArmController:
         self._smooth_target: dict[str, float] = {}
         self._smooth_command: dict[str, float] = {}
         self._smooth_velocity: dict[str, float] = {}
+        # Gripper goal while holding something; motions keep sending it, since
+        # sending the measured opening back would let go of the object.
+        self.grip_goal: float | None = None
 
     def connect(self) -> None:
         with self._lock:
@@ -786,6 +789,43 @@ class ArmController:
             final = self.backend.get_positions()
             return self._motion_result(final, "gripper", value - start["gripper"], False, "夹爪已调整。")
 
+    GRIP_STEP = 2.0  # units per step while closing
+    GRIP_LAG = 6.0  # goal ahead of the jaw by this much: it is touching something
+    GRIP_THIN = 2.5  # jaws this far open at goal 0: something thin is in there
+    GRIP_SQUEEZE = 8.0  # final goal this far past contact; not fully closed, the
+    # servo would stall at full current and sag the 5 V supply
+
+    def grip(self) -> dict[str, object]:
+        """Close until the jaws meet something, then keep squeezing gently."""
+        self.stop_smooth_tracking()
+        with self._lock:
+            self._ensure_ready()
+            present = self.backend.get_positions()["gripper"]
+            command, touching = present, 0
+            while touching < 2:
+                if self._stop.is_set():
+                    self._interrupt_hardware()
+                    raise RobotError("夹爪运动已由停止中断。")
+                if command <= 0.0:
+                    if present >= self.GRIP_THIN:
+                        break  # a thin thing, like a pen: goal 0 is the squeeze
+                    self.grip_goal = None
+                    return {"ok": True, "held": False, "message": "夹爪合上了，没夹到东西。"}
+                command = max(0.0, command - self.GRIP_STEP, present - self.GRIP_SQUEEZE)
+                self.backend.send_positions({"gripper": command})
+                time.sleep(0.08)
+                present = self.backend.get_positions()["gripper"]
+                touching = touching + 1 if present - command >= self.GRIP_LAG else 0
+            self.grip_goal = max(0.0, present - self.GRIP_SQUEEZE)
+            self.backend.send_positions({"gripper": self.grip_goal})
+            LOGGER.info("Grip: touching at %.1f, goal %.1f", present, self.grip_goal)
+            return {"ok": True, "held": True, "message": "夹紧了。"}
+
+    def release(self, open_percent: float = 60.0) -> dict[str, object]:
+        self.grip_goal = None
+        start = self.positions()["gripper"]
+        return self.set_gripper(max(start, open_percent))
+
     def halt(self) -> None:
         """Latched stop that keeps torque on and holds the current pose."""
         self._smooth_stop.set()
@@ -806,6 +846,7 @@ class ArmController:
 
     def emergency_stop(self) -> None:
         """Latched stop that removes torque. Loaded joints will drop."""
+        self.grip_goal = None  # whatever it held falls out
         self._torque_off = True
         self._smooth_stop.set()
         self._stop.set()

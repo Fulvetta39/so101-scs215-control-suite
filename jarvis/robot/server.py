@@ -4,6 +4,7 @@ from typing import Literal
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -123,6 +124,8 @@ def build_runtime(settings: Settings) -> Runtime:
 
     if settings.robot.face_follow and settings.robot.backend != "mock":
         runtime.face_follow = FaceFollower(settings.root, lambda: _busy(runtime))
+        # Start still; "看着我" turns following on.
+        runtime.face_follow.wanted = os.getenv("JARVIS_FOLLOW_PAUSED") != "1"
 
     if settings.llm.enabled:
         try:
@@ -529,6 +532,11 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)
         return (intent.say or "好。"), "move"
+    if intent.tool in ("grip", "release"):
+        if commands.moving or (runtime.see_act is not None and runtime.see_act.running):
+            raise RobotError("还在做上一个动作，请稍等，或者说“停”。")
+        result = runtime.arm.grip() if intent.tool == "grip" else runtime.arm.release()
+        return ("好，松开了。" if intent.tool == "release" else result["message"]), "gripper"
     if intent.tool == "find_object":
         target = str(intent.args.get("target") or "").strip()
         if not target:

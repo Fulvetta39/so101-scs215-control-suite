@@ -373,6 +373,9 @@ class SkillTeacher:
         with arm._lock:
             arm._ensure_ready()
             current = arm.backend.get_positions()
+            if arm.grip_goal is not None:  # don't drop what the gripper holds
+                current["gripper"] = arm.grip_goal
+                frames = [{**f, "gripper": arm.grip_goal} for f in frames]
             approach_ticks = self._approach(current, frames[0], period)
             # Resample to the playback clock at the requested speed.
             total = len(frames) - 1
