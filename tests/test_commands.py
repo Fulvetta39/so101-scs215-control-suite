@@ -300,8 +300,22 @@ def test_follow_finger_uses_the_measured_direction() -> None:
                       stopped=lambda: False, pointing=lambda: next(measured), settle_s=0)
     assert loop.run("帮我看一下") == "那边有一个杯子。"
     assert moves[0]["shoulder_pan"] < 0 and moves[0]["wrist_flex"] > 0  # image left-down
-    assert "wrist_flex" not in moves[1]  # later turns keep going sideways
-    assert moves[1]["shoulder_pan"] < 0  # hand gone: keeps the last direction
+    # Hand gone: the same direction goes on, at the same slope.
+    assert moves[1]["wrist_flex"] / moves[1]["shoulder_pan"] == pytest.approx(
+        moves[0]["wrist_flex"] / moves[0]["shoulder_pan"])
+
+
+def test_turn_lands_on_the_line_the_finger_draws() -> None:
+    from jarvis.robot.see_act import FLEX_DEG_PER_HEIGHT, PAN_DEG_PER_WIDTH, finger_offsets
+
+    # Measured on the real arm 2026-12-20: nearly straight down, yet it turned 35 degrees sideways.
+    for dx, dy, x, y in [(0.198, 0.98, 0.5, 0.4), (0.387, 0.922, 0.7, 0.5), (-0.254, 0.967, 0.3, 0.3), (0.9, -0.1, 0.4, 0.5)]:
+        offsets, _ = finger_offsets((dx, dy), 35, (x, y))
+        centre = (0.5 + offsets.get("shoulder_pan", 0) / PAN_DEG_PER_WIDTH, 0.5 + offsets.get("wrist_flex", 0) / FLEX_DEG_PER_HEIGHT)
+        along = (centre[0] - x, centre[1] - y)
+        assert along[0] * dy - along[1] * dx == pytest.approx(0, abs=0.04)  # on the line...
+        assert along[0] * dx + along[1] * dy > 0.5  # ...and ahead of the fingertip
+    assert finger_offsets((0.198, 0.98), 35, (0.5, 0.4))[0]["shoulder_pan"] < 15
 
 
 def test_pointing_task_turns_along_the_finger_before_asking_the_model() -> None:

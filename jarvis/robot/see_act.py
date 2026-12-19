@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import re
 import json
 import threading
@@ -58,7 +59,7 @@ SYSTEM = """你是“小贾”，一台放在桌上的 SO101 机械臂，摄像�
 - 想看桌面：look_down 用正数（20～40 度），再根据画面微调。
 - 状态里的关节名：shoulder_pan=左右，wrist_flex=低头/抬头，用来判断还能转多少。
 - 问的是手本身（比了几根手指、比的数字几、什么手势、手里拿着什么）：手在画面里就直接看手回答（finish），不要转；手不完整就用 aim 对准手。
-- 只有用户说“看我指的方向/地方”时，才是要你顺着手指去找：第一步必须用 follow_finger（一般 30～40 度），不要自己判断手指朝哪边（人的右边在画面里是左边，很容易弄反）。转完手离开画面是正常的；如果还没看到被指的那片桌面，可以再 follow_finger 一次（程序会沿用上次测到的方向），或者用 move 微调，直到看到被指的东西。follow_finger 已经包含了低头。还没看到被指的东西时，用 follow_finger 继续沿手指那一侧转（不要只低头，往下看是看不到的）；看到了再用 aim 对准。
+- 只有用户说“看我指的方向/地方”时，才是要你顺着手指去找：第一步必须用 follow_finger（一般 30～40 度），不要自己判断手指朝哪边（人的右边在画面里是左边，很容易弄反）。转完手离开画面是正常的；如果还没看到被指的那片桌面，可以再 follow_finger 一次（程序会沿用上次测到的方向），或者用 move 微调，直到看到被指的东西。follow_finger 已经包含了低头。还没看到被指的东西时，用 follow_finger 继续沿这个方向转；看到了再用 aim 对准。被指的东西在手指延长线上，转过去后就在画面中间附近，不要去挑画面边上的东西。
 - 每步的 say 用一句很短的简体中文口语，说你在干什么（会显示给用户），finish 的 say 是最终回答，一两句，适合朗读。
 - 画面下边中间露出来的白色夹爪和它夹着的笔是你自己身上的，不是桌上的东西，没问到就不用提。
 - 不要编造画面里没有的东西；看不清就说看不清。
@@ -206,7 +207,6 @@ class SeeActLoop:
 
     def run(self, task: str) -> str:
         finger: tuple[float, float] | None = None  # last measured image direction
-        followed = False
         LOGGER.info("see_act task: %s", task)
         first_note = ""
         if self.pointing and is_pointing_task(task):
@@ -215,8 +215,7 @@ class SeeActLoop:
             measured = self.pointing()
             if measured.get("found"):
                 finger = (float(measured["dx"]), float(measured["dy"]))
-                offsets, first_note = finger_offsets(finger, 35)
-                followed = True
+                offsets, first_note = finger_offsets(finger, 35, _tip(measured))
                 self._add("step", "顺着你的手指看过去")
                 if offsets:
                     self.move(offsets)
@@ -261,13 +260,13 @@ class SeeActLoop:
             centered_note = ""
             if name == "follow_finger":
                 measured = self.pointing() if self.pointing else {"found": False}
+                tip = None
                 if measured.get("found"):
-                    finger = (float(measured["dx"]), float(measured["dy"]))
+                    finger, tip = (float(measured["dx"]), float(measured["dy"])), _tip(measured)
                 if finger is None:
                     offsets, centered_note = {}, "没测到手指在指方向（手要在画面里，伸直食指）。"
                 else:
-                    offsets, centered_note = finger_offsets(finger, args.get("degrees", 30), first=not followed)
-                    followed = True
+                    offsets, centered_note = finger_offsets(finger, args.get("degrees", 30), tip)
             elif name == "aim":
                 offsets, centered_note = aim_offsets(args)
             else:
@@ -326,28 +325,38 @@ def is_pointing_task(task: str) -> bool:
     return bool(_POINTING.search(task)) and not _GESTURE.search(task)
 
 
-def finger_offsets(direction: tuple[float, float], degrees, *, first: bool = True) -> tuple[dict[str, float], str]:
-    """Turn `degrees` toward the side the finger points (+x image right, +y down).
+def _tip(measured: dict) -> tuple[float, float] | None:
+    return (float(measured["x"]), float(measured["y"])) if "x" in measured and "y" in measured else None
 
-    A finger aimed at a table near the person projects mostly "down" in the
-    image, which hides how far sideways the target is. So the side decides the
-    turn (full `degrees` that way), and only the first turn tilts down a bit;
-    later calls keep going sideways.
+
+def finger_offsets(direction: tuple[float, float], degrees, tip: tuple[float, float] | None = None) -> tuple[dict[str, float], str]:
+    """Centre the view on a spot `degrees` along the finger (+x image right, +y down).
+
+    What a finger points at lies, in the picture, on the line that starts at the
+    fingertip, however far away it is. So the turn follows that line from the
+    tip. Without a tip (the hand has left the picture) the line is the one the
+    view is already on, so it goes on from the centre. Direction and tip are
+    shares of the image size, and the image is wider than tall: both must become
+    degrees first or the angle comes out wrong.
     """
     try:
         size = max(5.0, min(60.0, float(degrees)))
     except (TypeError, ValueError):
         size = 30.0
-    dx, dy = direction
-    offsets = {}
-    if abs(dx) > 0.1:
-        offsets["shoulder_pan"] = size if dx > 0 else -size  # + pan = toward image right
-    if first and dy > 0.3:
-        offsets["wrist_flex"] = min(15.0, size * 0.4)  # + flex = look down
-    elif first and dy < -0.3:
-        offsets["wrist_flex"] = -min(15.0, size * 0.4)
-    side = ("画面左" if dx < -0.15 else "画面右" if dx > 0.15 else "") + ("下方" if dy > 0.15 else "上方" if dy < -0.15 else "")
-    return offsets, f"手指指向{side or '正前方'}，已顺着转过去。"
+    right, down = direction[0] * PAN_DEG_PER_WIDTH, direction[1] * FLEX_DEG_PER_HEIGHT
+    length = math.hypot(right, down)
+    if length < 1e-6:
+        return {}, "没测到手指在指方向（手要在画面里，伸直食指）。"
+    right, down = right / length, down / length
+    x, y = tip or (0.5, 0.5)
+    pan = (x - 0.5) * PAN_DEG_PER_WIDTH + size * right  # + pan = toward image right
+    flex = (y - 0.5) * FLEX_DEG_PER_HEIGHT + size * down  # + flex = look down
+    offsets = {joint: value for joint, value in (("shoulder_pan", pan), ("wrist_flex", flex)) if abs(value) >= 1.0}
+    side = ("下" if down > 0.35 else "上" if down < -0.35 else "") + ("左" if right < -0.2 else "右" if right > 0.2 else "")
+    return offsets, (
+        f"手指指向画面{side or '前'}方，已顺着指尖那条线转过去，被指的东西应该就在新画面正中间附近，"
+        "优先看中间的，不要去挑边上的东西。"
+    )
 
 
 def aim_offsets(args: dict) -> tuple[dict[str, float], str]:

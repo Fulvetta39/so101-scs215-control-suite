@@ -3,7 +3,8 @@
 Watches /api/frame for up to a couple of seconds with the hand model and prints
 one JSON line: {"found": bool, "dx": .., "dy": .., "frames": n, "pointing": k},
 where (dx, dy) is the average unit pointing direction in image coordinates
-(+x = image right, +y = image down). Only this aggregate is printed; no frames
+(+x = image right, +y = image down) and (x, y) the average fingertip position,
+both as shares of the image width and height. Only this aggregate is printed; no frames
 or landmarks are kept.
 """
 
@@ -27,7 +28,7 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=2.0)
     args = parser.parse_args()
 
-    sx = sy = 0.0
+    sx = sy = tip_x = tip_y = 0.0
     frames = pointing = 0
     # mirror=False: the pipeline flips frames by default (selfie view), which
     # would swap left and right here.
@@ -51,6 +52,8 @@ def main() -> int:
                 continue
             sx += u / norm
             sy += v / norm
+            tip_x += ray.origin_uv[0]
+            tip_y += ray.origin_uv[1]
             pointing += 1
             if pointing >= 8:
                 break
@@ -62,6 +65,8 @@ def main() -> int:
                 "found": found,
                 "dx": round(sx / norm, 3) if found else 0.0,
                 "dy": round(sy / norm, 3) if found else 0.0,
+                "x": round(tip_x / pointing, 3) if found else 0.5,
+                "y": round(tip_y / pointing, 3) if found else 0.5,
                 "frames": frames,
                 "pointing": pointing,
             }
