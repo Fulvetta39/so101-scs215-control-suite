@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>井字棋</title>
+    <style>
+      :root { color-scheme: dark; --bg: #0e1113; --surface: #161a1d; --raised: #1d2226; --line: #272d32;
+        --text: #eceff1; --muted: #8a949c; --ok: #6fd3a0; --stop: #ef5f5f; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text);
+        font: 15px/1.6 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; }
+      main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 20px; max-width: 1400px; margin: 0 auto; padding: 18px 20px; }
+      header { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; }
+      h1 { margin: 0; font-size: 20px; } h2 { margin: 0 0 4px; font-size: 15px; }
+      a { color: var(--muted); } .spacer { flex: 1; }
+      .view { position: relative; align-self: start; background: #000; border-radius: 14px; overflow: hidden; }
+      .view img { display: block; width: 100%; } .view svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+      .picking { cursor: crosshair; }
+      aside { display: grid; gap: 12px; align-content: start; }
+      section { background: var(--surface); border-radius: 14px; padding: 14px 16px; }
+      p { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+      .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      button { font: inherit; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 10px; padding: 7px 13px; cursor: pointer; }
+      button:hover { border-color: var(--muted); } button.done { color: var(--ok); }
+      button.stop { background: var(--stop); border-color: var(--stop); color: #fff; }
+      #message { min-height: 1.6em; color: var(--text); margin: 10px 0 0; grid-column: 1; }
+      @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>井字棋</h1><a href="/demo">回到聊天</a><span class="spacer"></span>
+        <button id="resume" hidden>恢复</button><button class="stop" id="stop">停止</button>
+      </header>
+      <div>
+        <div class="view" id="view"><img id="frame" alt="摄像头画面" /><svg id="marks" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
+        <p id="message" role="status"></p>
+      </div>
+      <aside>
+        <section>
+          <h2>1. 用手标位置</h2>
+          <p>先用一只手托住手臂，再点“放松手臂”，它会立刻没力气。夹爪会一直夹着笔。把笔尖依次轻轻碰到棋盘外框的 1、2、3、4 号角（顺着一个方向转一圈），每到一个角点一下对应的按钮。</p>
+          <div class="row"><button id="relax">放松手臂</button>
+            <button data-corner="0">角 1</button><button data-corner="1">角 2</button><button data-corner="2">角 3</button><button data-corner="3">角 4</button></div>
+          <p style="margin-top: 10px">然后把手臂抬高，让整张棋盘都在画面里，笔不要挡住格子。</p>
+          <div class="row"><button id="look">从这里看棋盘</button><button id="hold">扶好了，锁住</button></div>
+        </section>
+        <section>
+          <h2>2. 在画面里点四个角</h2>
+          <p>按刚才同样的 1、2、3、4 顺序，在左边画面里点棋盘外框的四个角。</p>
+          <button id="pick">开始点</button>
+        </section>
+        <section>
+          <h2>3. 调笔尖高度</h2>
+          <p>先空走一遍，确认位置对。再试画：第一次笔应该碰不到纸，每次低 1 毫米，直到刚好画出线。</p>
+          <div class="row"><button data-go="rehearse">空走一遍</button><button data-go="test">试画一个叉</button>
+            <button data-adjust="-1">低一点</button><button data-adjust="1">高一点</button><span id="trim"></span></div>
+        </section>
+        <section>
+          <h2>4. 下棋</h2>
+          <p>在聊天页说“来下井字棋”也可以。它画叉，你画圈。每盘换一张空棋盘，放在同样的位置。</p>
+          <div class="row"><button data-go="start">我先下</button><button data-go="start" data-me="1">小贾先下</button>
+            <button data-go="moved">我下好了</button><button data-go="grid">让它画棋盘</button></div>
+        </section>
+      </aside>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const say = (text) => { $("message").textContent = text; };
+      let state = null, picked = null, lastLine = null;
+
+      async function post(action, body = {}) {
+        try {
+          const response = await fetch("/api/tictactoe/" + action, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const data = await response.json();
+          say(response.ok ? data.message : typeof data.detail === "string" ? data.detail : "没成功，请再试一次。");
+          refresh();
+          return response.ok;
+        } catch { say("连不上机器人服务。"); return false; }
+      }
+      function drawMarks() {
+        const points = picked || (state && state.image) || [];
+        $("marks").innerHTML = points.length
+          ? `<polygon points="${points.map((p) => p.join(",")).join(" ")}" fill="none" stroke="#6fd3a0" stroke-width="2" vector-effect="non-scaling-stroke"/>` : "";
+      }
+      async function refresh() {
+        try { state = await (await fetch("/api/tictactoe", { cache: "no-store" })).json(); } catch { return; }
+        document.querySelectorAll("[data-corner]").forEach((b) => b.classList.toggle("done", state.corners[+b.dataset.corner]));
+        $("look").classList.toggle("done", state.look);
+        $("relax").classList.toggle("done", state.guiding);
+        $("pick").classList.toggle("done", !!state.image);
+        $("trim").textContent = `${state.trim_mm > 0 ? "+" : ""}${state.trim_mm} 毫米`;
+        $("resume").hidden = !state.stopped;
+        const line = state.run && state.run.task === "井字棋" && state.run.lines.at(-1);
+        if (line && line.id !== lastLine) { if (lastLine !== null || state.run.running) say(line.text); }
+        lastLine = line ? line.id : lastLine ?? 0;
+        drawMarks();
+      }
+      function nextFrame() {
+        const image = new Image();
+        image.onload = () => { $("frame").src = image.src; setTimeout(nextFrame, 120); };
+        image.onerror = () => setTimeout(nextFrame, 1000);
+        image.src = "/api/frame?t=" + Date.now();
+      }
+      $("relax").onclick = () => { if (confirm("手托稳了吗？点确定后手臂会立刻没力气。")) post("relax"); };
+      $("hold").onclick = () => post("hold");
+      $("look").onclick = () => post("look");
+      $("stop").onclick = async () => { await fetch("/api/stop", { method: "POST" }); say("已停止。"); refresh(); };
+      $("resume").onclick = async () => { await fetch("/api/resume", { method: "POST" }); say("已恢复。"); refresh(); };
+      document.querySelectorAll("[data-corner]").forEach((b) => (b.onclick = () => post("corner", { corner: +b.dataset.corner })));
+      document.querySelectorAll("[data-adjust]").forEach((b) => (b.onclick = () => post("adjust", { delta: +b.dataset.adjust })));
+      document.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => post(b.dataset.go, { me_first: !!b.dataset.me })));
+      $("pick").onclick = () => { picked = []; $("view").classList.add("picking"); say("点 1 号角。"); drawMarks(); };
+      $("view").onclick = async (event) => {
+        if (!picked) return;
+        const box = $("view").getBoundingClientRect();
+        picked.push([(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height]);
+        drawMarks();
+        if (picked.length < 4) { say(`点 ${picked.length + 1} 号角。`); return; }
+        const points = picked; picked = null; $("view").classList.remove("picking");
+        await post("image", { points });
+      };
+      nextFrame(); refresh(); setInterval(refresh, 800);
+    </script>
+  </body>
+</html>

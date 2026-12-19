@@ -136,6 +136,12 @@ class MockArm:
     def resume(self) -> None:
         return None
 
+    def relax(self, joints) -> None:
+        return None
+
+    def tighten(self, joints) -> None:
+        return None
+
     def units_per_degree(self) -> dict[str, float] | None:
         return None
 
@@ -272,11 +278,23 @@ class LeRobotArm:
             result[joint] = span_units / (span_steps * SCS215_DEGREES_PER_STEP)
         return result
 
-    def _hold_and_enable(self, robot) -> None:
-        robot.bus.disable_torque()
+    def relax(self, joints) -> None:
+        """Torque off for some joints only; the others keep holding."""
+        with self._lock:
+            robot = self._require_robot()
+            with_port_recovery(robot, lambda: robot.bus.disable_torque(list(joints)))
+
+    def tighten(self, joints) -> None:
+        """Hold the given joints where they are; the others are not touched."""
+        with self._lock:
+            robot = self._require_robot()
+            with_port_recovery(robot, lambda: self._hold_and_enable(robot, tuple(joints)))
+
+    def _hold_and_enable(self, robot, joints=JOINTS) -> None:
+        robot.bus.disable_torque(list(joints))
         hold = {
             joint: robot.bus.read("Present_Position", joint, normalize=False)
-            for joint in JOINTS
+            for joint in joints
         }
         robot.bus.sync_write("Goal_Position", hold, normalize=False)
         time.sleep(0.2)
@@ -287,12 +305,12 @@ class LeRobotArm:
                 normalize=False,
                 num_retry=2,
             )
-            for joint in JOINTS
+            for joint in joints
         }
         # SCS215 can round one register step while latching the hold target.
         mismatched = {}
         tolerated = {}
-        for joint in JOINTS:
+        for joint in joints:
             delta = abs(goal[joint] - hold[joint])
             calibration = robot.calibration[joint]
             at_boundary = goal[joint] in (
@@ -322,6 +340,9 @@ class LeRobotArm:
                 for joint, (present, target) in tolerated.items()
             )
             LOGGER.warning("Accepting clamped hold-target tolerance: %s", detail)
+        if len(joints) < len(JOINTS):  # configure() would let go of the rest
+            robot.bus.enable_torque(list(joints))
+            return
         robot.configure()
 
 
@@ -381,6 +402,7 @@ class ArmController:
         # Gripper goal while holding something; motions keep sending it, since
         # sending the measured opening back would let go of the object.
         self.grip_goal: float | None = None
+        self._guiding = False
 
     def connect(self) -> None:
         with self._lock:
@@ -788,6 +810,36 @@ class ArmController:
                 time.sleep(0.06)
             final = self.backend.get_positions()
             return self._motion_result(final, "gripper", value - start["gripper"], False, "夹爪已调整。")
+
+    GUIDED = tuple(j for j in JOINTS if j != "gripper")
+
+    def start_guiding(self) -> None:
+        """Let the operator place the arm by hand; the gripper keeps its hold."""
+        self.stop_smooth_tracking()
+        with self._lock:
+            self._ensure_ready()
+            self.backend.relax(self.GUIDED)
+            self._teaching = self._guiding = True
+        LOGGER.warning("Guiding: torque off except the gripper")
+
+    def guided_positions(self) -> dict[str, float]:
+        with self._lock:
+            return self.backend.get_positions()
+
+    def finish_guiding(self) -> None:
+        with self._lock:
+            if not self._guiding:
+                return
+            if self._stop.is_set():
+                self._torque_off = True  # "恢复" must turn the limp joints back on
+            else:
+                self.backend.tighten(self.GUIDED)
+            self._teaching = self._guiding = False
+        LOGGER.warning("Guiding ended")
+
+    @property
+    def guiding(self) -> bool:
+        return self._guiding
 
     GRIP_STEP = 2.0  # units per step while closing
     GRIP_LAG = 6.0  # goal ahead of the jaw by this much: it is touching something

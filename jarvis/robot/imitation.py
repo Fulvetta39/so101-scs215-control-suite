@@ -182,10 +182,10 @@ class ArmGains:
     # servo against its end stop draws stall current, and with several joints
     # moving at once that pulled servo 1 into an input-voltage fault.
     lift_stop_margin_deg: float = 4.0
-    # While turned: roll the gripper so the camera under it faces sideways and
-    # cannot hit the upper arm when the elbow folds forward, and hold the
-    # wrist straight (it reads as a forearm extension, like a person's hand).
-    turned_roll_deg: float = -90.0
+    # While turned: hold the wrist straight (it reads as a forearm extension,
+    # like a person's hand). The camera sits above the gripper now, clear of the
+    # upper arm, so the gripper no longer has to roll aside.
+    turned_roll_deg: float = 0.0
     follow_wrist: bool = False
     # Set on the real arm 2026-12-15 by eye (wrist in line with the forearm).
     wrist_flex_straight: float | None = 11.6  # robot units; None = keep the start value

@@ -45,6 +45,8 @@ SYSTEM = """你是“小贾”，一台放在桌上的 SO101 机械臂。腕部�
 - “帮我找杯子”“我的钥匙在哪”“看看手机放哪了”这类找东西 → find_object，target 只写东西本身，保留颜色等特征（“红色的杯子”），不要带“我的”“帮我找”。找人（找我）是 look_at_me，不是 find_object。没说找什么就用 reply 问。
 - 句子里有“对着/看看那个”这类需要用眼睛确认的，用 see_and_act，不要用 move 猜角度。
 - “夹紧”“夹住”“抓紧这支笔”“合上夹爪”→ grip；“松开”“放开”“张开夹爪”→ release。只能夹住已经放在夹爪里的东西，不会自己去桌上拿。
+- “来下井字棋”“玩一盘井字棋”“再来一盘”（刚下完棋时）→ play_tictactoe；“画个棋盘”→ draw_tictactoe_board。
+- 正在下井字棋时，“我下好了”“下完了”“该你了”“到你了”“画好了”→ tictactoe_moved。没在下棋时不要用它。
 - 其余聊天、提问、做不到的事（比如从桌上拿东西过来）→ reply，如实说明并告诉对方可以怎么教你。
 
 perform_motion 的关节（单位：度，相对当前姿态）：
@@ -109,6 +111,13 @@ TOOLS = [
     ),
     _tool("grip", "合上夹爪，把夹爪里的东西夹紧并一直夹住。"),
     _tool("release", "张开夹爪，松开夹着的东西。"),
+    _tool(
+        "play_tictactoe",
+        "开始一盘新的井字棋，你用笔在纸上画叉，用户画圈。",
+        first={"type": "string", "enum": ["user", "me"], "description": "谁先下：user=用户，me=你（小贾）。没说就写 user"},
+    ),
+    _tool("tictactoe_moved", "用户下完了这一步，轮到你看棋盘并落子。"),
+    _tool("draw_tictactoe_board", "用笔在纸上画一个空的井字棋棋盘。"),
     _tool("look_at_me", "开始用人脸跟踪一直看着用户。"),
     _tool("stop_looking", "不再跟着用户的脸转，停在现在的位置。"),
     _tool("go_home", "回到最开始的姿态（撤销之前所有 move）。"),
@@ -173,10 +182,12 @@ class VoiceService:
         return (response.choices[0].message.content or "").strip()
 
     def understand(
-        self, text: str, library: list[str], has_draft: bool, away: dict | None = None, teaching: bool = False
+        self, text: str, library: list[str], has_draft: bool, away: dict | None = None, teaching: bool = False,
+        gaming: bool = False,
     ) -> Intent:
         state = (
             ("正在手把手示教（已卸力，用户扶着机械臂）。" if teaching else "") +
+            ("正在下井字棋，等用户落子。" if gaming else "") +
             f"动作库：{'、'.join(library) if library else '空'}。"
             f"{'有一个刚录好/编排好、还没保存的动作。' if has_draft else '没有未保存的动作。'}"
             f"相对原位：{away if away else '在原位'}（度）。"

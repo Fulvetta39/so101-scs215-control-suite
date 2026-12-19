@@ -43,3 +43,6 @@ legacy/SO101_SCS215_视觉闭环控制/*任务说明.md
 *.egg-info/
 # MediaPipe models (~8 MB): copy from the teammate handoff package, see README
 jarvis/perception/models/
+
+# Board position taught on this desk (tic-tac-toe)
+data/tictactoe.json

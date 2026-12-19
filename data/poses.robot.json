@@ -57,10 +57,10 @@
   },
   "face_home": {
     "shoulder_pan": -0.14,
-    "shoulder_lift": -100,
-    "elbow_flex": 14.89,
-    "wrist_flex": 37.68,
-    "wrist_roll": 100,
+    "shoulder_lift": -99.0,
+    "elbow_flex": 9.1,
+    "wrist_flex": 62.0,
+    "wrist_roll": -81.18,
     "gripper": 5.88
   }
 }

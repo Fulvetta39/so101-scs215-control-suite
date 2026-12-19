@@ -36,9 +36,9 @@ height = 540
 fps = 15
 jpeg_quality = 82
 fallback_to_demo = false
-# 0 = upright. Use 180 if the wrist camera image is upside down
-# (wrist_roll was turned to its +100 end on 2026-12-07 so the image is upright).
-rotate = 0
+# The camera sits above the gripper since 2026-12-20: with wrist_roll near -81
+# the raw image is upside down, so turn it here, at the source.
+rotate = 180
 
 [llm]
 enabled = true

@@ -25,6 +25,7 @@ from .skills import SkillStore, SkillTeacher, clean_name
 from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower, face_visible, search_for_face
 from .find import ObjectFinder
 from .see_act import SeeActLoop, directions_to_joints
+from .tictactoe import TicTacToe
 from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, looks_garbled, parse, short_error
 from .voice import VoiceError, VoiceService
@@ -45,6 +46,7 @@ class Runtime:
     see_act: SeeActLoop | None = None
     finder: ObjectFinder | None = None
     face_follow: FaceFollower | None = None
+    game: TicTacToe | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
     servo_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -109,6 +111,9 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.teacher = SkillTeacher(arm, SkillStore(settings.robot.skills_file))
     runtime.watcher = WatchRunner(settings.root)
     runtime.commands = CommandRunner(arm, runtime.teacher, runtime.watcher)
+    runtime.game = TicTacToe(
+        arm, runtime.teacher, camera.jpeg, settings.robot.skills_file.parent / "tictactoe.json"
+    )
 
     try:
         camera.start()
@@ -162,6 +167,7 @@ def _busy(runtime: Runtime) -> bool:
         or status.get("torque_off")
         or (runtime.commands is not None and runtime.commands.moving)
         or (runtime.teacher is not None and runtime.teacher.teaching)
+        or runtime.arm.guiding
         or (runtime.watcher is not None and runtime.watcher.running)
         or (runtime.see_act is not None and runtime.see_act.running)
     )
@@ -379,7 +385,8 @@ async def voice(
         except Exception:  # a flaky servo read must not cost the whole turn
             away = None
         intent = await asyncio.to_thread(
-            runtime.voice.understand, said, library, has_draft, away, runtime.teacher.teaching
+            runtime.voice.understand, said, library, has_draft, away, runtime.teacher.teaching,
+            runtime.game.playing,
         )
         reply, command = await asyncio.to_thread(_act, runtime, intent)
     except Exception as exc:
@@ -460,6 +467,112 @@ def measure_pointing(root) -> dict:
     return {"found": False}
 
 
+GAME_STEPS = {
+    "play_tictactoe": "好，来一盘井字棋。",
+    "tictactoe_moved": "好，我看看。",
+    "draw_tictactoe_board": "好，我画个棋盘。",
+    "test": "试画一个叉。",
+    "rehearse": "先在纸上方空走一遍。",
+}
+
+
+def _game_step(runtime: Runtime, step: str, me_first: bool = False) -> tuple[str, str]:
+    """Run one tic-tac-toe step in the background; the page follows its notes."""
+    game = runtime.game
+    if runtime.see_act is None:
+        raise RobotError("语音服务还没准备好，暂时不能下棋。")
+    if runtime.see_act.running or runtime.commands.moving:
+        raise RobotError("还在做上一个动作，请稍等，或者说“停”。")
+    game._require_ready()
+    if runtime.face_follow is not None:
+        runtime.face_follow.pause()  # the arm belongs to the board until “看着我”
+    if runtime.arm.status().get("smooth_tracking"):
+        runtime.arm.stop_smooth_tracking()
+    run = {
+        "play_tictactoe": lambda note: game.start(me_first, note),
+        "tictactoe_moved": game.human_moved,
+        "draw_tictactoe_board": game.draw_grid,
+        "test": game.test_cross,
+        "rehearse": lambda note: game.test_cross(note, extra_mm=20.0),
+    }[step]
+
+    def done(final: str) -> None:
+        if runtime.voice is not None:
+            runtime.voice.remember("（井字棋）", final)
+
+    runtime.see_act.start("井字棋", on_done=done, runner=lambda _task, note: run(note))
+    return GAME_STEPS[step], "see_act"
+
+
+class GameRequest(BaseModel):
+    corner: int = Field(default=0, ge=0, le=3)
+    delta: float = Field(default=0.0, ge=-1.0, le=1.0)
+    points: list[tuple[float, float]] = Field(default_factory=list, max_length=4)
+    me_first: bool = False
+
+
+@app.get("/tictactoe", include_in_schema=False)
+async def tictactoe_page() -> FileResponse:
+    return FileResponse(WEB_DIR / "tictactoe.html", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/tictactoe")
+async def tictactoe_state(request: Request) -> dict:
+    runtime = runtime_from_request(request)
+    status = runtime.arm.status()
+    return {
+        **runtime.game.status(),
+        "stopped": bool(status.get("stopped")),
+        "run": runtime.see_act.snapshot() if runtime.see_act else None,
+    }
+
+
+@app.post("/api/tictactoe/{action}")
+async def tictactoe_action(action: str, body: GameRequest, request: Request) -> dict:
+    runtime = runtime_from_request(request)
+    try:
+        message = await asyncio.to_thread(_game_action, runtime, action, body)
+    except RobotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        LOGGER.exception("tic-tac-toe %s failed", action)
+        raise HTTPException(status_code=503, detail=short_error(exc)) from exc
+    return {"message": message, **runtime.game.status()}
+
+
+def _game_action(runtime: Runtime, action: str, body: GameRequest) -> str:
+    game, arm = runtime.game, runtime.arm
+    steps = {
+        "start": "play_tictactoe", "moved": "tictactoe_moved", "grid": "draw_tictactoe_board",
+        "test": "test", "rehearse": "rehearse",
+    }
+    if action in steps:
+        return _game_step(runtime, steps[action], body.me_first)[0]
+    if action == "adjust":
+        return f"笔尖高度 {game.adjust(body.delta):+.0f} 毫米。"
+    if action == "image":
+        game.set_image(body.points)
+        return "记住了。"
+    if action in ("corner", "look"):
+        return game.teach("look" if action == "look" else str(body.corner))
+    if action == "hold":
+        arm.finish_guiding()
+        return "锁住了，可以松手。"
+    if action == "relax":
+        if arm.guiding:
+            return "已经放松了。"
+        if _busy(runtime):
+            raise RobotError("机械臂正忙或已停止，请先等它停下或点恢复。")
+        _quiet_follow(runtime)
+        if runtime.face_follow is not None:
+            runtime.face_follow.pause()
+        if arm.grip_goal is None and not arm.grip()["held"]:
+            raise RobotError("夹爪里没有笔，请先放好笔。")
+        arm.start_guiding()
+        return "放松了，扶着它移动。夹爪还夹着笔。"
+    raise RobotError("没有这个操作。")
+
+
 def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
     """Run one understood intent. Returns (what to say, command kind)."""
     commands = runtime.commands
@@ -532,6 +645,8 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)
         return (intent.say or "好。"), "move"
+    if intent.tool in ("play_tictactoe", "tictactoe_moved", "draw_tictactoe_board"):
+        return _game_step(runtime, intent.tool, intent.args.get("first") == "me")
     if intent.tool in ("grip", "release"):
         if commands.moving or (runtime.see_act is not None and runtime.see_act.running):
             raise RobotError("还在做上一个动作，请稍等，或者说“停”。")
