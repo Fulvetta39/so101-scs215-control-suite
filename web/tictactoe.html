@@ -41,26 +41,26 @@
       <aside>
         <section>
           <h2>1. 用手标位置</h2>
-          <p>先用一只手托住手臂，再点“放松手臂”，它会立刻没力气。夹爪会一直夹着笔。把笔尖依次轻轻碰到棋盘外框的 1、2、3、4 号角（顺着一个方向转一圈），每到一个角点一下对应的按钮。</p>
+          <p>先用一只手托住手臂，再点“放松手臂”，它会立刻没力气。夹爪会一直夹着笔。在它面前平放一张 A4 纸，笔尖依次轻轻碰纸的 1、2、3、4 号角（顺着一个方向转一圈），每到一个角点一下对应的按钮。够不到或画面里放不下，就把纸对折再标。</p>
           <div class="row"><button id="relax">放松手臂</button>
             <button data-corner="0">角 1</button><button data-corner="1">角 2</button><button data-corner="2">角 3</button><button data-corner="3">角 4</button></div>
-          <p style="margin-top: 10px">然后把手臂抬高，让整张棋盘都在画面里，笔不要挡住格子。</p>
-          <div class="row"><button id="look">从这里看棋盘</button><button id="hold">扶好了，锁住</button></div>
+          <p style="margin-top: 10px">纸别动。把手臂抬高，让整张纸都在画面里，笔尽量别挡住纸。</p>
+          <div class="row"><button id="look">从这里看桌面</button><button id="hold">扶好了，锁住</button></div>
         </section>
         <section>
-          <h2>2. 在画面里点四个角</h2>
-          <p>按刚才同样的 1、2、3、4 顺序，在左边画面里点棋盘外框的四个角。</p>
+          <h2>2. 在画面里点纸的四个角</h2>
+          <p>按刚才同样的 1、2、3、4 顺序，在左边画面里点 A4 纸的四个角。点完纸就可以拿走了。</p>
           <button id="pick">开始点</button>
         </section>
         <section>
           <h2>3. 调笔尖高度</h2>
-          <p>先空走一遍，确认位置对。再试画：第一次笔应该碰不到纸，每次低 1 毫米，直到刚好画出线。</p>
+          <p>在刚才那块地方铺张纸。先空走一遍，确认笔在中间。再试画：第一次笔应该碰不到纸，每次低 1 毫米，直到刚好画出线。</p>
           <div class="row"><button data-go="rehearse">空走一遍</button><button data-go="test">试画一个叉</button>
             <button data-adjust="-1">低一点</button><button data-adjust="1">高一点</button><span id="trim"></span></div>
         </section>
         <section>
           <h2>4. 下棋</h2>
-          <p>在聊天页说“来下井字棋”也可以。它画叉，你画圈。每盘换一张空棋盘，放在同样的位置。</p>
+          <p>在聊天页说“来下井字棋”也可以。它画叉，你画圈。每盘用一张空棋盘，边长 7 到 14 厘米，要画外框，放在标定过的范围里就行，歪一点没关系。</p>
           <div class="row"><button data-go="start">我先下</button><button data-go="start" data-me="1">小贾先下</button>
             <button data-go="moved">我下好了</button><button data-go="grid">让它画棋盘</button></div>
         </section>
@@ -82,7 +82,8 @@
         } catch { say("连不上机器人服务。"); return false; }
       }
       function drawMarks() {
-        const points = picked || (state && state.image) || [];
+        // The calibrated sheet while setting up; the board it found once playing.
+        const points = picked || (state && ((state.playing && state.seen_board) || state.image)) || [];
         $("marks").innerHTML = points.length
           ? `<polygon points="${points.map((p) => p.join(",")).join(" ")}" fill="none" stroke="#6fd3a0" stroke-width="2" vector-effect="non-scaling-stroke"/>` : "";
       }

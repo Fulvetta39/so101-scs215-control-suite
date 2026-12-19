@@ -10,22 +10,31 @@ from jarvis.robot import tictactoe as ttt
 from jarvis.robot.config import RobotSettings
 from jarvis.robot.robot import JOINTS, ArmController, RobotError
 from jarvis.robot.skills import SkillStore, SkillTeacher
-from jarvis.robot.tictactoe import BoardMap, Geometry, TicTacToe, best_move, ink, new_marks, winner
+from jarvis.robot.tictactoe import Geometry, Sheet, TicTacToe, best_move, find_board, ink, new_marks, winner
 
 # Steps per joint of the real calibration file, 300 degrees per 1024 steps.
 SPAN = {"shoulder_pan": 715, "shoulder_lift": 569, "elbow_flex": 517, "wrist_flex": 629, "wrist_roll": 595, "gripper": 391}
-PIXELS = [[0.25, 0.2], [0.75, 0.22], [0.8, 0.8], [0.2, 0.78]]
+# Where the camera sees the corners of the calibration sheet, and the sheet itself in mm.
+PIXELS = [[0.12, 0.1], [0.88, 0.08], [0.97, 0.93], [0.04, 0.95]]
+SHEET = [[0, 0], [297, 0], [297, 210], [0, 210]]
+TO_SHEET = ttt._homography(PIXELS, SHEET)
 
 
 def to_degrees(joint, units):
     return units * SPAN[joint] / 200 * 300 / 1024
 
 
-def corner_poses(true: Geometry, size=0.12, x=0.20, z=0.02):
-    """Four corners of a flat square board in front of the arm."""
+def corner_poses(true: Geometry, x=0.14, z=0.02):
+    """Four corners of an A4 sheet in front of the arm, the pen flatter when far."""
     seed = {"shoulder_pan": 0.0, "shoulder_lift": 20.0, "elbow_flex": 30.0, "wrist_flex": 30.0, "wrist_roll": -81.0, "gripper": 4.0}
-    points = [(x + size, size / 2), (x + size, -size / 2), (x, -size / 2), (x, size / 2)]
-    return [true.solve(np.array([px, py, z, 1.0]), seed) for px, py in points], points
+    points = [(x + 0.21, 0.1485), (x + 0.21, -0.1485), (x, -0.1485), (x, 0.1485)]
+    poses = [true.solve(np.array([px, py, z, 1.1 - 2.0 * (np.hypot(px, py) - 0.16)]), seed) for px, py in points]
+    return poses, points
+
+
+def board_at(x=150.0, y=105.0, side=100.0, turn=0.0):
+    c, s = np.cos(np.radians(turn)) * side / 2, np.sin(np.radians(turn)) * side / 2
+    return [[x - c + s, y - s - c], [x + c + s, y + s - c], [x + c - s, y + s + c], [x - c - s, y - s + c]]
 
 
 def test_perfect_play_never_loses() -> None:
@@ -49,83 +58,120 @@ def test_takes_the_win_before_blocking() -> None:
     assert best_move(["X", "X", "", "O", "O", "", "", "", ""]) == 2
 
 
-def test_points_between_corners_are_right_even_with_wrong_zeros_and_pen_length(monkeypatch) -> None:
-    assumed = Geometry(to_degrees)
-    real = Geometry(to_degrees)
+def test_points_on_the_sheet_are_right_even_with_wrong_zeros_and_pen_length() -> None:
     # The real arm: zeros off by some degrees and a pen 2 cm longer than assumed.
-    off = {"shoulder_pan": 4.0, "shoulder_lift": 4.0, "elbow_flex": -4.0, "wrist_flex": 5.0}
-    real.tip = lambda pose: _tip_with(pose, off, (0.25, 0.01))
+    real = Geometry(to_degrees, (4.0, -4.0, 5.0, 0.02, 0.01))
     corners, points = corner_poses(real)
-    board = BoardMap(corners, assumed)
-    board.check()
+    sheet = Sheet(corners, to_degrees)
+    assert (sheet.width, sheet.height) == (297.0, 210.0)
     worst_xy = worst_z = 0.0
     for u in np.linspace(0, 1, 7):
         for v in np.linspace(0, 1, 7):
-            got = real.tip(board.pose(u, v, 0.0)) * 1000
+            got = real.tip(sheet.pose(u * 297, v * 210, 0.0)) * 1000
             w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
             want = [sum(k * p[a] for k, p in zip(w, points)) * 1000 for a in (0, 1)]
             worst_xy = max(worst_xy, float(np.hypot(got[0] - want[0], got[1] - want[1])))
             worst_z = max(worst_z, abs(float(got[2]) - 20))
     assert worst_xy < 3.0 and worst_z < 1.5, (worst_xy, worst_z)
-    lifted = real.tip(board.pose(0.5, 0.5, 25.0))[2] - real.tip(board.pose(0.5, 0.5, 0.0))[2]
+    lifted = real.tip(sheet.pose(150, 105, 25.0))[2] - real.tip(sheet.pose(150, 105, 0.0))[2]
     assert 0.022 < lifted < 0.028
 
 
-def _tip_with(pose, off, tool):
-    old = ttt.TOOL
-    ttt.TOOL = tool
-    try:
-        return Geometry(to_degrees).tip({j: v + off.get(j, 0.0) for j, v in pose.items()})
-    finally:
-        ttt.TOOL = old
+def test_corners_that_are_not_a_sheet_are_refused() -> None:
+    corners, _ = corner_poses(Geometry(to_degrees))
+    with pytest.raises(RobotError, match="A4"):
+        Sheet([corners[0], corners[2], corners[1], corners[3]], to_degrees)
 
 
 def test_pen_stays_lifted_between_strokes_and_never_goes_below_the_set_height() -> None:
     geometry = Geometry(to_degrees)
-    board = BoardMap(corner_poses(geometry)[0], geometry)
-    heights = [geometry.tip(f)[2] * 1000 - 20 for f in board.strokes(ttt.cross(0), 2.0)]
-    assert min(heights) == pytest.approx(2.0, abs=0.1)
-    assert heights[0] == pytest.approx(27.0, abs=0.1) and heights[-1] == pytest.approx(27.0, abs=0.1)
+    sheet = Sheet(corner_poses(geometry)[0], to_degrees)
+    heights = [geometry.tip(f)[2] * 1000 - 20 for f in sheet.strokes(board_at(turn=20), ttt.cross(0), 2.0)]
+    assert min(heights) == pytest.approx(2.0, abs=0.3)
+    assert heights[0] == pytest.approx(27.0, abs=0.3) and heights[-1] == pytest.approx(27.0, abs=0.3)
 
 
-def paper(circles=(), crosses=(), shadow=True) -> bytes:
-    """What the camera sees: a board in perspective, hand-drawn marks, uneven light."""
+def paper(circles=(), crosses=(), board=None, shadow=True, whiskers=0) -> bytes:
+    """What the camera sees: paper on a brown desk with a hand-drawn framed board
+    somewhere on it, hand-drawn marks, uneven light."""
     n = 600
-    flat = np.full((n, n), 225, np.uint8)
-    for k in (200, 400):
-        cv2.line(flat, (k, 5), (k, n - 5), 60, 5)
-        cv2.line(flat, (5, k), (n - 5, k), 60, 5)
+    flat = np.full((n + 80, n + 80), 225, np.uint8)
+    a, b = 40, 40 + n
+    for k in (a, b):
+        cv2.line(flat, (k, a - whiskers), (k, b + whiskers), 60, 5)
+        cv2.line(flat, (a - whiskers, k), (b + whiskers, k), 60, 5)
+    for k in (a + 200, a + 400):
+        cv2.line(flat, (k, a), (k, b), 60, 5)
+        cv2.line(flat, (a, k), (b, k), 60, 5)
     for cell in circles:
-        cv2.circle(flat, (cell % 3 * 200 + 105, cell // 3 * 200 + 95), 55, 70, 4)
+        cv2.circle(flat, (a + cell % 3 * 200 + 105, a + cell // 3 * 200 + 95), 55, 70, 4)
     for cell in crosses:
-        x, y = cell % 3 * 200, cell // 3 * 200
+        x, y = a + cell % 3 * 200, a + cell // 3 * 200
         cv2.line(flat, (x + 45, y + 45), (x + 155, y + 155), 70, 4)
         cv2.line(flat, (x + 155, y + 45), (x + 45, y + 155), 70, 4)
-    target = np.float32([[x * 800, y * 480] for x, y in PIXELS])
-    matrix = cv2.getPerspectiveTransform(np.float32([[0, 0], [n, 0], [n, n], [0, n]]), target)
-    image = cv2.warpPerspective(flat, matrix, (800, 480), borderValue=200).astype(np.float32)
+    to_image = np.linalg.inv(TO_SHEET)
+    scale = np.float64([800, 480])
+    place = ttt._homography([[a, a], [b, a], [b, b], [a, b]], (ttt._through(to_image, board or board_at()) * scale).tolist())
+    image = np.full((480, 800), 130, np.uint8)
+    cv2.fillPoly(image, [np.int32(ttt._through(to_image, [[-8, -8], [305, -8], [305, 218], [-8, 218]]) * scale)], 225)
+    drawn = cv2.warpPerspective(flat, place, (800, 480), borderValue=225)
+    image = np.where(image > 200, drawn, image).astype(np.float32)
     if shadow:
         image *= np.linspace(0.6, 1.0, 800)[None, :]
     image += np.random.default_rng(1).normal(0, 3, image.shape)
     return cv2.imencode(".jpg", np.clip(image, 0, 255).astype(np.uint8))[1].tobytes()
 
 
-def test_reads_every_cell_and_ignores_grid_shadow_and_a_small_camera_shift() -> None:
-    empty = ink(paper(), PIXELS)
-    assert max(empty) < ttt.INK_ADDED
-    shifted = [[x + 0.006, y - 0.008] for x, y in PIXELS]
+BOARDS = [board_at(), board_at(90, 80, 110, 12), board_at(215, 130, 80, -35), board_at(150, 105, 140, 45), board_at(80, 140, 70, 5)]
+
+
+@pytest.mark.parametrize("board", BOARDS)
+def test_finds_the_board_wherever_it_lies_and_reads_every_cell(board) -> None:
+    empty = find_board(paper(board=board, whiskers=12), TO_SHEET)
+    assert empty is not None
+    on_table = ttt._through(TO_SHEET, empty)
+    for corner in board:  # the pen would go to the right place
+        assert min(np.hypot(*(on_table - corner).T)) < 3.0
+    before = ink(paper(board=board), empty)
+    assert max(before) < ttt.INK_ADDED
     for cell in range(9):
-        assert new_marks(empty, ink(paper([cell]), shifted), [""] * 9) == [cell]
+        seen = paper([cell], board=board)
+        now = ttt.same_order(find_board(seen, TO_SHEET), empty)
+        marks = new_marks(before, ink(seen, now), [""] * 9)
+        assert len(marks) == 1
+        # ...and the mark is where the person drew it, not just "some cell"
+        u, v = ttt.centre(marks[0])
+        mine = ttt._through(ttt._homography(ttt.UNIT, ttt._through(TO_SHEET, now).tolist()), [[u, v]])[0]
+        u, v = ttt.centre(cell)
+        theirs = ttt._through(ttt._homography(ttt.UNIT, board), [[u, v]])[0]
+        assert np.hypot(*(mine - theirs)) < 5
+
+
+def test_cells_keep_their_numbers_when_the_paper_moves() -> None:
+    before = find_board(paper([0], board=board_at(130, 100, 100, 5)), TO_SHEET)
+    after = ttt.same_order(find_board(paper([0], board=board_at(160, 110, 100, 25)), TO_SHEET), before)
+    was = int(np.argmax(ink(paper([0], board=board_at(130, 100, 100, 5)), before)))
+    assert int(np.argmax(ink(paper([0], board=board_at(160, 110, 100, 25)), after))) == was
+
+
+def test_no_board_means_none_not_a_guess() -> None:
+    blank = cv2.imencode(".jpg", np.full((480, 800), 220, np.uint8))[1].tobytes()
+    assert find_board(blank, TO_SHEET) is None
+    frame = np.full((480, 800), 220, np.uint8)
+    cv2.rectangle(frame, (250, 120), (500, 360), 60, 4)  # a box without cells
+    assert find_board(cv2.imencode(".jpg", frame)[1].tobytes(), TO_SHEET) is None
 
 
 @pytest.fixture
 def game(tmp_path: Path):
     arm = ArmController(RobotSettings(poses_file=tmp_path / "poses.json"))
+    arm.settings.joint_limits["shoulder_lift"] = (-100.0, 100.0)  # as on the real arm
     arm.connect()
     teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
     g = TicTacToe(arm, teacher, lambda: g.seen(), tmp_path / "ttt.json", settle_s=0.0)
     g.circles, g.crosses, g.drawn = [], [], []
-    g.seen = lambda: paper(g.circles, g.crosses)
+    g.where = board_at(120, 95, 100, 15)
+    g.seen = lambda: paper(g.circles, g.crosses, g.where)
     send = arm.backend.send_positions
 
     def pinched(positions):  # a pen keeps the jaws 4% open
@@ -139,7 +185,7 @@ def game(tmp_path: Path):
 
 
 def calibrate(g: TicTacToe, monkeypatch) -> None:
-    corners, _ = corner_poses(g._geometry())
+    corners, _ = corner_poses(Geometry(g.arm.to_degrees))
     spots = [*corners, {**corners[0], "shoulder_lift": corners[0]["shoulder_lift"] - 15}]
     g.arm.start_guiding()
     for what, spot in zip(("0", "1", "2", "3", "look"), spots):
@@ -150,7 +196,7 @@ def calibrate(g: TicTacToe, monkeypatch) -> None:
 
 
 def test_needs_calibration_first(game) -> None:
-    with pytest.raises(RobotError, match="四个角"):
+    with pytest.raises(RobotError, match="A4"):
         game.start(True, lambda _t: None)
 
 
@@ -176,11 +222,20 @@ def test_draws_on_the_mock_arm_with_the_pen_held(game, monkeypatch) -> None:
     sent = []
     send = game.arm.backend.send_positions
     game.arm.backend.send_positions = lambda p: (sent.append(p), send(p))[1]
+    game.seen_board = find_board(game.seen(), TO_SHEET)
     game.draw(ttt.cross(4))
     strokes = [p for p in sent if set(p) == set(JOINTS)]
     assert {p["gripper"] for p in strokes} == {game.arm.grip_goal}
     final = game.arm.positions()
     assert all(final[j] == pytest.approx(game.look[j], abs=0.01) for j in JOINTS if j != "gripper")
+
+
+def drawn_cell(game, cell: int) -> int:
+    """Which cell of the paper (in the test's own numbering) a board cell is."""
+    on_table = ttt._through(TO_SHEET, game.seen_board).tolist()
+    spot = ttt._through(ttt._homography(ttt.UNIT, on_table), [ttt.centre(cell)])
+    u, v = ttt._through(ttt._homography(game.where, ttt.UNIT), spot)[0]
+    return int(v * 3) * 3 + int(u * 3)
 
 
 def test_plays_a_whole_game(game, monkeypatch) -> None:
@@ -189,10 +244,11 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
     monkeypatch.setattr(game, "_play", lambda frames: None)
     strokes = []
 
-    def draw(lines, extra_mm=0.0):
+    def draw(lines, extra_mm=0.0, board=None):
         strokes.append(lines)
-        if len(lines) == 2:
-            game.crosses.append(next(c for c in range(9) if ttt.cross(c) == lines))
+        if len(lines) == 2:  # put the ink where the pen would really go
+            cell = next(c for c in range(9) if ttt.cross(c) == lines)
+            game.crosses.append(drawn_cell(game, cell))
 
     monkeypatch.setattr(game, "draw", draw)
     quiet = lambda _t: None
@@ -200,7 +256,8 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
     assert "没看到新画的圈" in game.human_moved(quiet)  # nothing drawn yet
     said = ""
     while game.playing:  # the person always takes the last free cell
-        game.circles.append([i for i in range(9) if not game.board[i]][-1])
+        game.circles.append(drawn_cell(game, [i for i in range(9) if not game.board[i]][-1]))
+        game.where = board_at(120 + 4 * len(game.circles), 95, 100, 15 + 5 * len(game.circles))  # the paper slips
         said = game.human_moved(quiet)
     assert "我赢了" in said
     assert len(strokes[-1]) == 1  # the line through three
@@ -233,6 +290,7 @@ def test_page_and_voice_reach_the_game(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
     with TestClient(server.app) as client:
         runtime = client.app.state.runtime
+        runtime.arm.settings.joint_limits["shoulder_lift"] = (-100.0, 100.0)
         assert client.get("/tictactoe").status_code == 200
         with pytest.raises(RobotError, match="井字棋页面"):
             server._act(runtime, Intent("play_tictactoe", "", {"first": "user"}))
@@ -241,7 +299,7 @@ def test_page_and_voice_reach_the_game(monkeypatch, tmp_path: Path) -> None:
         monkeypatch.setattr(runtime.arm, "grip_goal", 0.0)
         assert client.post("/api/tictactoe/relax", json={}).json()["guiding"]
         assert server._busy(runtime)
-        corners, _ = corner_poses(runtime.game._geometry())
+        corners, _ = corner_poses(Geometry(runtime.arm.to_degrees))
         for k, pose in enumerate([*corners, corners[0]]):
             monkeypatch.setattr(runtime.arm, "guided_positions", lambda pose=pose: dict(pose))
             action = "corner" if k < 4 else "look"

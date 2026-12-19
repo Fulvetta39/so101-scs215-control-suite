@@ -1,9 +1,10 @@
-"""井字棋：笔夹在夹爪里，小贾画叉，人画圈。
+"""井字棋：笔夹在夹爪里，小贾画叉，人画圈。棋盘可以放在标定区域里的任何位置。
 
-Calibration is by hand, once per paper position: the operator puts the pen tip
-on the four corners of the board and then lifts the arm to a pose that sees the
-whole board. Points in between come from the arm's link geometry, pinned to the
-taught corners, so errors in the joint zeros or the pen length mostly cancel.
+Calibration is by hand, once per table: the operator puts the pen tip on the
+four corners of an A4 sheet (or one folded in half), then lifts the arm to a
+pose that sees all of it. The known sheet size pins down the arm's joint zeros
+and the pen length; the same four corners clicked in the picture tie the camera
+to the table. From then on the board is found in the picture before every move.
 
 The pen starts `START_CLEARANCE_MM` above the taught height and is lowered by
 the operator a millimetre at a time until it draws; it never goes lower than
@@ -37,6 +38,10 @@ MARK_HALF = 0.28  # half an X, in cells
 HANDS_OFF_S = 1.5
 INK_ADDED = 0.015  # share of a cell's middle that must turn dark to be a new mark
 CELL_PX = 100
+SHEETS_MM = ((297.0, 210.0), (210.0, 148.5))  # A4, A4 folded in half
+BOARD_MM = (50.0, 160.0)  # side of a board that can be read and drawn on
+OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
+OUTSIDE = 0.06  # how far past the sheet (share of its size) the pen may go
 
 LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
 
@@ -76,7 +81,7 @@ def best_move(board: list[str], me: str = "X", foe: str = "O") -> int:
 
 UPPER = (0.0280, 0.1126)  # (forward, up) from shoulder to elbow with the arm at zero
 FOREARM = (0.1349, 0.0052)
-TOOL = (0.23, 0.0)  # wrist to pen tip; the exact length hardly matters, see above
+TOOL = (0.23, 0.0)  # wrist to pen tip, roughly; calibration finds the rest
 SHOULDER = (0.0304, 0.1166)
 # LeRobot units where each joint's geometric angle is zero. + pitches down.
 ZERO_UNITS = {"shoulder_pan": 0.0, "shoulder_lift": 14.6, "elbow_flex": 2.5, "wrist_flex": 11.6}
@@ -84,8 +89,11 @@ PLANAR = ("shoulder_lift", "elbow_flex", "wrist_flex")
 
 
 class Geometry:
-    def __init__(self, to_degrees: Callable[[str, float], float]):
+    """`fix`: shoulder, elbow, wrist zero errors (degrees), pen length and drop error (m)."""
+
+    def __init__(self, to_degrees: Callable[[str, float], float], fix=(0.0, 0.0, 0.0, 0.0, 0.0)):
         self.to_degrees = to_degrees
+        self.fix = tuple(float(v) for v in fix)
 
     def _angle(self, joint: str, units: float) -> float:
         return math.radians(self.to_degrees(joint, units - ZERO_UNITS[joint]))
@@ -94,8 +102,9 @@ class Geometry:
         """[x forward, y to image left, z up, pitch down] of the pen tip."""
         r, z = SHOULDER
         pitch = 0.0
-        for joint, (along, up) in zip(PLANAR, (UPPER, FOREARM, TOOL)):
-            pitch += self._angle(joint, pose[joint])
+        tool = (TOOL[0] + self.fix[3], TOOL[1] + self.fix[4])
+        for joint, off, (along, up) in zip(PLANAR, self.fix, (UPPER, FOREARM, tool)):
+            pitch += self._angle(joint, pose[joint]) + math.radians(off)
             r += along * math.cos(pitch) + up * math.sin(pitch)
             z += up * math.cos(pitch) - along * math.sin(pitch)
         pan = self._angle("shoulder_pan", pose["shoulder_pan"])
@@ -117,41 +126,86 @@ class Geometry:
             step = np.linalg.solve(jac.T @ jac + 1e-12 * np.eye(4), jac.T @ error)
             for joint, delta in zip(names, np.clip(step, -5.0, 5.0)):
                 pose[joint] += float(delta)
-        raise RobotError("这个位置笔够不到，请把棋盘挪近一点再标定。")
+        raise RobotError("这个位置笔够不到，请把棋盘挪近一点。")
 
 
-class BoardMap:
-    """Board coordinates (u, v in 0..1, corners in taught order) to arm poses."""
+FIX_SPREAD = np.array([6.0, 6.0, 6.0, 0.03, 0.03])  # how wrong each part of `fix` may plausibly be
 
-    def __init__(self, corners: list[dict[str, float]], geometry: Geometry):
+
+def fit_sheet(corners: list[dict[str, float]], to_degrees) -> tuple[Geometry, float, float]:
+    """Arm corrections that make the taught corners a flat sheet of a known size."""
+    best = None
+    for long, short in SHEETS_MM:
+        for width, height in ((long, short), (short, long)):
+            fix, cost, worst = _fit(corners, to_degrees, width / 1000, height / 1000)
+            if best is None or cost < best[0]:
+                best = (cost, worst, fix, width, height)
+    _, worst, fix, width, height = best
+    LOGGER.info("Sheet %.0f x %.0f mm, worst mismatch %.1f mm, fix %s", width, height, worst, np.round(fix, 3))
+    if worst > 8.0:
+        raise RobotError("四个角对不上一张 A4 纸，请按顺序重新标，笔尖要碰准纸角。")
+    return Geometry(to_degrees, fix), width, height
+
+
+def _fit(corners, to_degrees, width: float, height: float):
+    diagonal = math.hypot(width, height)
+    sides = ((0, 1, width), (2, 3, width), (1, 2, height), (3, 0, height), (0, 2, diagonal), (1, 3, diagonal))
+
+    def miss(fix) -> np.ndarray:  # metres
+        tips = [Geometry(to_degrees, fix).tip(c)[:3] for c in corners]
+        heights = np.array([p[2] for p in tips])
+        return np.r_[[np.linalg.norm(tips[a] - tips[b]) - want for a, b, want in sides], heights - heights.mean()]
+
+    def residual(fix) -> np.ndarray:
+        return np.r_[miss(fix) / 0.002, fix / FIX_SPREAD]
+
+    fix = np.zeros(5)
+    nudge = np.array([0.01, 0.01, 0.01, 1e-5, 1e-5])
+    for _ in range(40):
+        now = residual(fix)
+        jac = np.stack([(residual(fix + nudge * (np.arange(5) == k)) - now) / nudge[k] for k in range(5)], axis=1)
+        step = np.linalg.lstsq(jac, -now, rcond=None)[0]
+        fix = fix + np.clip(step, -FIX_SPREAD, FIX_SPREAD)
+        if np.abs(step / FIX_SPREAD).max() < 1e-5:
+            break
+    return fix, float((residual(fix) ** 2).sum()), float(np.abs(miss(fix)).max() * 1000)
+
+
+def _homography(source, target) -> np.ndarray:
+    return cv2.getPerspectiveTransform(np.float32(source), np.float32(target))
+
+
+def _through(matrix: np.ndarray, points) -> np.ndarray:
+    return cv2.perspectiveTransform(np.float64(points).reshape(-1, 1, 2), matrix.astype(np.float64)).reshape(-1, 2)
+
+
+UNIT = [[0, 0], [1, 0], [1, 1], [0, 1]]
+
+
+class Sheet:
+    """The calibrated area. Positions on it are (x, y) in mm from its first corner."""
+
+    def __init__(self, corners: list[dict[str, float]], to_degrees):
         self.corners = corners
-        self.geometry = geometry
-        self.tips = [geometry.tip(c) for c in corners]
+        self.geometry, self.width, self.height = fit_sheet(corners, to_degrees)
+        self.tips = [self.geometry.tip(c) for c in corners]
 
-    def check(self) -> None:
-        p = [t[:3] * 1000 for t in self.tips]
-        sides = [float(np.linalg.norm(p[(i + 1) % 4] - p[i])) for i in range(4)]
-        if min(sides) < 50 or max(sides) > 220:
-            raise RobotError("四个角的距离不对：棋盘边长要在 6 到 20 厘米之间，请重新标四个角。")
-        if abs(sides[0] - sides[2]) > 0.3 * max(sides) or abs(sides[1] - sides[3]) > 0.3 * max(sides):
-            raise RobotError("四个角连起来不像方形，请按顺序重新标四个角。")
-        if abs(p[0][2] - p[1][2] + p[2][2] - p[3][2]) > 20:
-            raise RobotError("四个角不在一个平面上，请重新标：笔尖都要轻轻碰到纸。")
+    def outline(self) -> list[list[float]]:
+        return [[u * self.width, v * self.height] for u, v in UNIT]
 
-    def side_mm(self) -> float:
-        p = [t[:3] * 1000 for t in self.tips]
-        return sum(float(np.linalg.norm(p[(i + 1) % 4] - p[i])) for i in range(4)) / 4
-
-    def pose(self, u: float, v: float, height_mm: float) -> dict[str, float]:
+    def pose(self, x: float, y: float, height_mm: float) -> dict[str, float]:
+        u, v = x / self.width, y / self.height
+        if not (-OUTSIDE <= u <= 1 + OUTSIDE and -OUTSIDE <= v <= 1 + OUTSIDE):
+            raise RobotError("棋盘超出标定的范围了，请往中间挪一点。")
         w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
         seed = {j: sum(k * c[j] for k, c in zip(w, self.corners)) for j in JOINTS}
         target = sum(k * t for k, t in zip(w, self.tips))
         target = target + np.array([0.0, 0.0, height_mm / 1000.0, 0.0])
         return self.geometry.solve(target, seed)
 
-    def strokes(self, strokes, trim_mm: float) -> list[dict[str, float]]:
-        """Frames that hover in, draw each (u0, v0, u1, v1) line, and hover out."""
-        side = self.side_mm()
+    def strokes(self, board, lines, trim_mm: float) -> list[dict[str, float]]:
+        """Frames that hover in, draw each (u0, v0, u1, v1) board line, and hover out."""
+        place = _homography(UNIT, board)
         up = trim_mm + LIFT_MM
         frames: list[dict[str, float]] = []
         at = None
@@ -159,17 +213,17 @@ class BoardMap:
         def go(to, speed: float) -> None:
             nonlocal at
             start = at if at is not None else to
-            length = math.hypot(math.hypot(to[0] - start[0], to[1] - start[1]) * side, to[2] - start[2])
-            steps = max(1, math.ceil(length / speed * RATE_HZ))
+            steps = max(1, math.ceil(math.dist(start, to) / speed * RATE_HZ))
             for i in range(1, steps + 1):
                 frames.append(self.pose(*(a + (b - a) * i / steps for a, b in zip(start, to))))
             at = to
 
-        for u0, v0, u1, v1 in strokes:
-            go((u0, v0, up), TRAVEL_MM_S)
-            go((u0, v0, trim_mm), TOUCH_MM_S)
-            go((u1, v1, trim_mm), STROKE_MM_S)
-            go((u1, v1, up), TOUCH_MM_S * 2)
+        for u0, v0, u1, v1 in lines:
+            (x0, y0), (x1, y1) = _through(place, [[u0, v0], [u1, v1]]).tolist()
+            go((x0, y0, up), TRAVEL_MM_S)
+            go((x0, y0, trim_mm), TOUCH_MM_S)
+            go((x1, y1, trim_mm), STROKE_MM_S)
+            go((x1, y1, up), TOUCH_MM_S * 2)
         return frames
 
 
@@ -189,29 +243,134 @@ def winning_stroke(line: tuple[int, int, int]) -> list[tuple[float, float, float
     return [(u0 - du, v0 - dv, u1 + du, v1 + dv)]
 
 
-GRID = [(1 / 3, 0, 1 / 3, 1), (2 / 3, 1, 2 / 3, 0), (0, 1 / 3, 1, 1 / 3), (1, 2 / 3, 0, 2 / 3)]
+GRID = [
+    (0, 0, 1, 0), (1, 0, 1, 1), (1, 1, 0, 1), (0, 1, 0, 0),
+    (1 / 3, 0, 1 / 3, 1), (2 / 3, 1, 2 / 3, 0), (0, 1 / 3, 1, 1 / 3), (1, 2 / 3, 0, 2 / 3),
+]
 
 
 # --- Reading the paper ---------------------------------------------------------
 
 
-def ink(jpeg: bytes, corners_px) -> list[float]:
-    """How dark the middle of each cell is drawn on, 0..1."""
+def _grey(jpeg: bytes) -> np.ndarray:
     grey = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_GRAYSCALE)
     if grey is None:
         raise RobotError("没有拿到摄像头画面。")
+    return grey
+
+
+def _dark(grey: np.ndarray, corners_px) -> np.ndarray:
+    """The board seen straight on, True where something is drawn."""
     h, w = grey.shape
-    source = np.float32([[x * w, y * h] for x, y in corners_px])
     n = 3 * CELL_PX
-    flat = cv2.warpPerspective(grey, cv2.getPerspectiveTransform(source, np.float32([[0, 0], [n, 0], [n, n], [0, n]])), (n, n))
+    flat = cv2.warpPerspective(
+        grey, _homography([[x * w, y * h] for x, y in corners_px], [[0, 0], [n, 0], [n, n], [0, n]]), (n, n)
+    )
     paper = cv2.medianBlur(flat, 51).astype(np.float32)  # paper brightness, shadows included
-    dark = flat < 0.82 * paper
+    return flat < 0.82 * paper
+
+
+def ink(jpeg: bytes, corners_px) -> list[float]:
+    """How much of the middle of each cell is drawn on, 0..1."""
+    dark = _dark(_grey(jpeg), corners_px)
     margin = int(CELL_PX * 0.17)
     return [
         float(dark[r * CELL_PX + margin : (r + 1) * CELL_PX - margin, c * CELL_PX + margin : (c + 1) * CELL_PX - margin].mean())
         for r in range(3)
         for c in range(3)
     ]
+
+
+def _has_inner_lines(dark: np.ndarray) -> bool:
+    for image in (dark, dark.T):
+        for k in (CELL_PX, 2 * CELL_PX):
+            band = image[:, k - 12 : k + 12].any(axis=1)
+            if band[10:-10].mean() < 0.6:
+                return False
+    return True
+
+
+def _sharpen(quad: np.ndarray, outline: np.ndarray) -> np.ndarray | None:
+    """Corners as crossings of the side lines: shaving the whiskers rounded them."""
+    sides = []
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        along = (b - a) / np.linalg.norm(b - a)
+        offset = outline - a
+        share = offset @ along / np.linalg.norm(b - a)
+        near = np.abs(offset[:, 0] * along[1] - offset[:, 1] * along[0]) < 6
+        points = outline[near & (share > 0.2) & (share < 0.8)]
+        if len(points) < 5:
+            return None
+        dx, dy, x, y = cv2.fitLine(np.float32(points), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+        sides.append((dy, -dx, dy * x - dx * y))
+    corners = []
+    for i in range(4):
+        (a1, b1, c1), (a2, b2, c2) = sides[i - 1], sides[i]
+        if abs(a1 * b2 - a2 * b1) < 0.1:
+            return None
+        corners.append(np.linalg.solve([[a1, b1], [a2, b2]], [c1, c2]))
+    return np.array(corners)
+
+
+def find_board(jpeg: bytes, to_sheet: np.ndarray) -> list[list[float]] | None:
+    """Corners (image shares, 0..1) of a framed 3x3 board lying on the sheet plane.
+
+    `to_sheet` maps image shares to mm on the table, so only something that is
+    really square and board-sized on the table counts.
+    """
+    grey = _grey(jpeg)
+    h, w = grey.shape
+    lines = cv2.adaptiveThreshold(cv2.GaussianBlur(grey, (3, 3), 0), 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 9)
+    lines = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(lines, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    best = None
+    for contour in contours:
+        if cv2.contourArea(contour) < 0.01 * h * w:
+            continue
+        # Lines drawn past the corners leave whiskers: fill the shape, shave them off.
+        mask = np.zeros_like(grey)
+        cv2.drawContours(mask, [contour], -1, 255, -1)
+        size = max(5, int(math.sqrt(cv2.contourArea(contour)) * 0.06)) | 1
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((size, size), np.uint8))
+        shapes, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not shapes:
+            continue
+        outline = max(shapes, key=cv2.contourArea)
+        hull = cv2.convexHull(outline)
+        for share in (0.02, 0.03, 0.045, 0.06):
+            quad = cv2.approxPolyDP(hull, share * cv2.arcLength(hull, True), True)
+            if len(quad) <= 4:
+                break
+        if len(quad) != 4:
+            continue
+        quad = _sharpen(quad.reshape(4, 2).astype(float), outline.reshape(-1, 2).astype(float))
+        if quad is None:
+            continue
+        corners = [[float(x) / w, float(y) / h] for x, y in quad]
+        table = _through(to_sheet, corners)
+        sides = [math.dist(table[i], table[(i + 1) % 4]) for i in range(4)]
+        across = (math.dist(table[0], table[2]), math.dist(table[1], table[3]))
+        if not BOARD_MM[0] <= min(sides) <= max(sides) <= BOARD_MM[1]:
+            continue
+        if min(sides) < 0.8 * max(sides) or min(across) < 0.85 * max(across):
+            continue
+        if not _has_inner_lines(_dark(grey, corners)):
+            continue
+        if best is None or sum(sides) > best[0]:
+            best = (sum(sides), corners)
+    if best is None:
+        return None
+    corners = best[1]
+    if cv2.contourArea(np.float32(corners), oriented=True) < 0:
+        corners = corners[::-1]
+    return corners
+
+
+def same_order(corners, before):
+    """Start the corner list where `before` did, so cells keep their numbers."""
+    turns = [corners[k:] + corners[:k] for k in range(4)]
+    return min(turns, key=lambda c: sum(math.dist(a, b) for a, b in zip(c, before)))
 
 
 def new_marks(before: list[float], now: list[float], board: list[str]) -> list[int]:
@@ -232,7 +391,8 @@ class TicTacToe:
         self.settle_s = settle_s
         self.corners: list[dict[str, float] | None] = [None] * 4
         self.look: dict[str, float] | None = None
-        self.image: list[list[float]] | None = None
+        self.image: list[list[float]] | None = None  # where the camera sees the sheet's corners
+        self.seen_board: list[list[float]] | None = None  # the board in the last picture
         self.trim_mm = START_CLEARANCE_MM
         self.board = [""] * 9
         self.playing = False
@@ -268,6 +428,7 @@ class TicTacToe:
             "corners": [c is not None for c in self.corners],
             "look": self.look is not None,
             "image": self.image,
+            "seen_board": self.seen_board,
             "trim_mm": self.trim_mm,
             "ready": self.missing() is None,
             "playing": self.playing,
@@ -276,11 +437,11 @@ class TicTacToe:
 
     def missing(self) -> str | None:
         if any(c is None for c in self.corners):
-            return "还没标好棋盘的四个角"
+            return "还没标好 A4 纸的四个角"
         if self.look is None:
-            return "还没设看棋盘的位置"
+            return "还没设看桌面的位置"
         if self.image is None:
-            return "还没在画面里点棋盘的四个角"
+            return "还没在画面里点 A4 纸的四个角"
         return None
 
     def teach(self, what: str) -> str:
@@ -296,7 +457,7 @@ class TicTacToe:
             corners = list(self.corners)
             corners[index] = pose
             if all(c is not None for c in corners):
-                BoardMap(corners, self._geometry()).check()
+                fit_sheet(corners, self.arm.to_degrees)
             else:
                 self.trim_mm = START_CLEARANCE_MM
             self.corners = corners
@@ -328,8 +489,8 @@ class TicTacToe:
 
     # Motion
 
-    def _geometry(self) -> Geometry:
-        return Geometry(self.arm.to_degrees)
+    def _sheet(self) -> Sheet:
+        return Sheet(self.corners, self.arm.to_degrees)
 
     def _play(self, frames: list[dict[str, float]]) -> None:
         if self.arm.stopped:
@@ -337,29 +498,50 @@ class TicTacToe:
         self.teacher.play("下棋", 1.0, _skill={"rate_hz": RATE_HZ, "frames": frames})
 
     def _look(self) -> list[float]:
+        """Go to the viewing pose, find the board again, read the ink in its cells."""
         self._play([self.look, self.look])
         time.sleep(self.settle_s)
         return self._read()
 
     def _read(self) -> list[float]:
+        sheet = self._sheet()
+        to_sheet = _homography(self.image, sheet.outline())
         shots = []
-        for _ in range(3):
-            shots.append(ink(self.frame(), self.image))
+        for _ in range(8):
+            jpeg = self.frame()
+            corners = find_board(jpeg, to_sheet)
+            if corners is not None:
+                self.seen_board = same_order(corners, self.seen_board) if self.seen_board else corners
+                shots.append(ink(jpeg, self.seen_board))
+                if len(shots) == 3:
+                    break
             time.sleep(self.settle_s / 4)
+        if not shots:
+            raise RobotError("没找到棋盘。棋盘要有外框、完整露出来，手别挡着。")
         return [float(np.median(cell)) for cell in zip(*shots)]
 
-    def draw(self, strokes, extra_mm: float = 0.0) -> None:
+    def _board_on_sheet(self, sheet: Sheet) -> list[list[float]]:
+        return _through(_homography(self.image, sheet.outline()), self.seen_board).tolist()
+
+    def draw(self, lines, extra_mm: float = 0.0, board=None) -> None:
         """Plan the whole path first, so an unreachable point moves nothing."""
-        board = BoardMap(self.corners, self._geometry())
-        board.check()
-        frames = board.strokes(strokes, self.trim_mm + extra_mm)
-        for frame in frames:
-            for joint in JOINTS:
-                if joint != "gripper" and abs(self.arm.clamp_position(joint, frame[joint]) - frame[joint]) > 0.5:
-                    raise RobotError("这个位置笔够不到，请把棋盘挪近一点再标定。")
+        sheet = self._sheet()
+        frames = self._plan(sheet, board or self._board_on_sheet(sheet), lines, extra_mm)
         if self.arm.grip_goal is None and not self.arm.grip()["held"]:
             raise RobotError("夹爪里没有笔，请先放好笔。")
         self._play([self.look, *frames, self.look])
+
+    def _plan(self, sheet: Sheet, board, lines, extra_mm: float = 0.0) -> list[dict[str, float]]:
+        frames = sheet.strokes(board, lines, self.trim_mm + extra_mm)
+        for frame in frames:
+            for joint in JOINTS:
+                if joint != "gripper" and abs(self.arm.clamp_position(joint, frame[joint]) - frame[joint]) > 0.5:
+                    raise RobotError("这个位置笔够不到，请把棋盘挪近一点。")
+        return frames
+
+    def _middle(self, sheet: Sheet, side: float) -> list[list[float]]:
+        x, y = (sheet.width - side) / 2, (sheet.height - side) / 2
+        return [[x + u * side, y + v * side] for u, v in UNIT]
 
     def _require_ready(self) -> None:
         missing = self.missing()
@@ -371,17 +553,18 @@ class TicTacToe:
     # Steps, each run in the background with `note` showing progress
 
     def test_cross(self, note, extra_mm: float = 0.0) -> str:
+        """A cross in the middle of the calibrated area; no board needed."""
         self._require_ready()
         note("我试画一个叉，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(cross(4), extra_mm)
+        self.draw(cross(4), extra_mm, self._middle(self._sheet(), OWN_BOARD_MM))
         return "画完了。没碰到纸就点“低一点”，压得太重就点“高一点”。"
 
     def draw_grid(self, note) -> str:
         self._require_ready()
         note("我来画棋盘，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(GRID)
+        self.draw(GRID, board=self._middle(self._sheet(), OWN_BOARD_MM))
         return "棋盘画好了。"
 
     def start(self, me_first: bool, note) -> str:
@@ -390,7 +573,10 @@ class TicTacToe:
         self.board = [""] * 9
         note("我先看看棋盘，手先离开")
         time.sleep(HANDS_OFF_S)
+        self.seen_board = None  # a new sheet, wherever it lies
         self.paper = self._look()
+        sheet = self._sheet()
+        self._plan(sheet, self._board_on_sheet(sheet), GRID[:4])  # every cell within reach?
         if new_marks([0.0] * 9, self.paper, self.board):
             return "棋盘上好像已经有东西了，请换一张空棋盘，再说“下井字棋”。"
         self.playing = True
