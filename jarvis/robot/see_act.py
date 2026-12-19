@@ -172,22 +172,27 @@ class SeeActLoop:
             self._next_id += 1
             self.state.lines.append({"id": self._next_id, "kind": kind, "text": text})
 
-    def start(self, task: str, on_done: Callable[[str], None] | None = None) -> None:
+    def start(
+        self,
+        task: str,
+        on_done: Callable[[str], None] | None = None,
+        runner: Callable[[str, Callable[[str], None]], str] | None = None,
+    ) -> None:
+        """`runner(task, note)` replaces the model-driven loop (see find.py)."""
         if self.running:
             raise RuntimeError("我还在做上一件事，请稍等，或者说“停”。")
         with self._lock:
             self.state = SeeActState(task=task)  # lines now belong to this task only
-        self._thread = threading.Thread(target=self._run, args=(task, on_done), daemon=True)
+        self._thread = threading.Thread(target=self._run, args=(task, on_done, runner), daemon=True)
         self._thread.start()
 
     def _image(self) -> dict:
-        jpeg = base64.b64encode(self.frame()).decode("ascii")
-        return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{jpeg}"}}
+        return _image_part(self.frame())
 
-    def _run(self, task: str, on_done) -> None:
+    def _run(self, task: str, on_done, runner=None) -> None:
         final = ""
         try:
-            final = self.run(task)
+            final = runner(task, lambda text: self._add("step", text)) if runner else self.run(task)
             self._add("final", final)
         except Exception as exc:  # shown in the chat
             from .commands import short_error
@@ -360,6 +365,11 @@ def aim_offsets(args: dict) -> tuple[dict[str, float], str]:
     if abs(dy) >= CENTER_TOLERANCE:
         offsets["wrist_flex"] = AIM_GAIN * FLEX_DEG_PER_HEIGHT * dy  # + flex = look down
     return offsets, "请看新画面，目标是否已到中央（x、y 在 400～600）。"
+
+
+def _image_part(jpeg: bytes) -> dict:
+    data = base64.b64encode(jpeg).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
 
 
 def directions_to_joints(args: dict) -> dict[str, float]:

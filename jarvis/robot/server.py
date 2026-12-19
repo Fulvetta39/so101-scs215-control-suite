@@ -22,6 +22,7 @@ from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
 from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower, face_visible, search_for_face
+from .find import ObjectFinder
 from .see_act import SeeActLoop, directions_to_joints
 from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, looks_garbled, parse, short_error
@@ -41,6 +42,7 @@ class Runtime:
     commands: CommandRunner | None = None
     voice: VoiceService | None = None
     see_act: SeeActLoop | None = None
+    finder: ObjectFinder | None = None
     face_follow: FaceFollower | None = None
     startup_errors: list[str] = field(default_factory=list)
     agent_error: str | None = None
@@ -126,6 +128,7 @@ def build_runtime(settings: Settings) -> Runtime:
         try:
             runtime.voice = VoiceService(settings.llm)
             runtime.see_act = make_see_act(runtime, settings.llm)
+            runtime.finder = make_finder(runtime, settings.llm)
         except VoiceError as exc:
             runtime.agent_error = str(exc)
         try:
@@ -408,6 +411,27 @@ def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
     )
 
 
+def make_finder(runtime: "Runtime", llm) -> ObjectFinder:
+    arm = runtime.arm
+    joints = ("shoulder_pan", "wrist_flex")
+
+    def angles() -> dict[str, float]:
+        """Degrees from the saved face_home pose (straight ahead, at the person)."""
+        now = arm.positions()
+        anchor = arm.poses.load().get("face_home") or {}
+        return {j: arm.to_degrees(j, now[j] - anchor.get(j, 0.0)) for j in joints}
+
+    loop = runtime.see_act
+    return ObjectFinder(
+        runtime.voice.client,
+        llm.vision_model,
+        frame=loop.frame,
+        angles=angles,
+        move=loop.move,
+        stopped=loop.stopped,
+    )
+
+
 def measure_pointing(root) -> dict:
     """Finger direction in the camera image, from the hand model (perception venv)."""
     import json
@@ -463,7 +487,7 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
                 runtime.arm.stop_smooth_tracking()
         return (intent.say or "好，我不盯着你了。"), "unfollow"
     if intent.tool != "reply":
-        _quiet_follow(runtime, STAY_AFTER_LOOK_S if intent.tool in ("move", "see_and_act") else STAY_AFTER_MOTION_S)
+        _quiet_follow(runtime, STAY_AFTER_LOOK_S if intent.tool in ("move", "see_and_act", "find_object") else STAY_AFTER_MOTION_S)
     if intent.tool in VOICE_COMMANDS:
         kind = VOICE_COMMANDS[intent.tool]
         message = commands.run(Command(kind))
@@ -505,6 +529,24 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)
         return (intent.say or "好。"), "move"
+    if intent.tool == "find_object":
+        target = str(intent.args.get("target") or "").strip()
+        if not target:
+            return "要我找什么？", None
+        if runtime.finder is None:
+            return "看画面的功能还没准备好。", None
+        if follower is not None and follower.searching:
+            return "我正在找你，等我一下。", None
+        if commands.moving:
+            raise RobotError("还在做上一个动作，请稍等，或者说“停”。")
+
+        def found(final: str) -> None:
+            runtime.voice.remember(f"（帮用户找：{target}）", final)
+            if follower is not None:  # keep looking at it, not back at the person
+                follower.hold(STAY_AFTER_LOOK_S)
+
+        runtime.see_act.start(target, on_done=found, runner=runtime.finder.find)
+        return f"好，我找找{target}。", "see_act"
     if intent.tool == "see_and_act":
         if runtime.see_act is None:
             return "看画面的功能还没准备好。", None
