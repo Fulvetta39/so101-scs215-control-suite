@@ -1,9 +1,9 @@
 """井字棋：笔夹在夹爪里，小贾画叉，人画圈。棋盘可以放在标定区域里的任何位置。
 
 Calibration is by hand, once per table: the operator puts the pen tip on the
-four corners of an A4 sheet (or one folded in half), then lifts the arm to a
-pose that sees all of it. The known sheet size pins down the arm's joint zeros
-and the pen length; the same four corners clicked in the picture tie the camera
+four corners of any rectangular sheet, then lifts the arm to a pose that sees
+all of it. The corners of a real sheet form a flat rectangle on the desk, which
+pins down the arm's joint zeros, the pen length and the sheet's size; the same four corners clicked in the picture tie the camera
 to the table. From then on the board is found in the picture before every move.
 
 The pen starts `START_CLEARANCE_MM` above the taught height and is lowered by
@@ -38,7 +38,8 @@ MARK_HALF = 0.28  # half an X, in cells
 HANDS_OFF_S = 1.5
 INK_ADDED = 0.015  # share of a cell's middle that must turn dark to be a new mark
 CELL_PX = 100
-SHEETS_MM = ((297.0, 210.0), (210.0, 148.5))  # A4, A4 folded in half
+SHEET_MM = (100.0, 330.0)  # sides of a sheet that makes sense as a play area
+DESK_SPREAD = 0.01  # m; the sheet lies on the desk the arm stands on
 BOARD_MM = (50.0, 160.0)  # side of a board that can be read and drawn on
 OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
 OUTSIDE = 0.06  # how far past the sheet (share of its size) the pen may go
@@ -133,42 +134,44 @@ FIX_SPREAD = np.array([6.0, 6.0, 6.0, 0.03, 0.03])  # how wrong each part of `fi
 
 
 def fit_sheet(corners: list[dict[str, float]], to_degrees) -> tuple[Geometry, float, float]:
-    """Arm corrections that make the taught corners a flat sheet of a known size."""
-    best = None
-    for long, short in SHEETS_MM:
-        for width, height in ((long, short), (short, long)):
-            fix, cost, worst = _fit(corners, to_degrees, width / 1000, height / 1000)
-            if best is None or cost < best[0]:
-                best = (cost, worst, fix, width, height)
-    _, worst, fix, width, height = best
-    LOGGER.info("Sheet %.0f x %.0f mm, worst mismatch %.1f mm, fix %s", width, height, worst, np.round(fix, 3))
-    if worst > 8.0:
-        raise RobotError("四个角对不上一张 A4 纸，请按顺序重新标，笔尖要碰准纸角。")
-    return Geometry(to_degrees, fix), width, height
+    """Arm corrections (and sheet size) that make the taught corners a flat rectangle."""
 
+    def tips(fix):
+        return [Geometry(to_degrees, fix).tip(c)[:3] for c in corners]
 
-def _fit(corners, to_degrees, width: float, height: float):
-    diagonal = math.hypot(width, height)
-    sides = ((0, 1, width), (2, 3, width), (1, 2, height), (3, 0, height), (0, 2, diagonal), (1, 3, diagonal))
+    def side(points, a: int, b: int) -> float:
+        return float(np.linalg.norm(points[a] - points[b]))
 
-    def miss(fix) -> np.ndarray:  # metres
-        tips = [Geometry(to_degrees, fix).tip(c)[:3] for c in corners]
-        heights = np.array([p[2] for p in tips])
-        return np.r_[[np.linalg.norm(tips[a] - tips[b]) - want for a, b, want in sides], heights - heights.mean()]
+    def miss(guess) -> np.ndarray:  # metres
+        points, (width, height) = tips(guess[:5]), guess[5:]
+        diagonal = math.hypot(width, height)
+        wants = ((0, 1, width), (2, 3, width), (1, 2, height), (3, 0, height), (0, 2, diagonal), (1, 3, diagonal))
+        heights = np.array([q[2] for q in points])
+        return np.r_[[side(points, a, b) - want for a, b, want in wants], heights - heights.mean()]
 
-    def residual(fix) -> np.ndarray:
-        return np.r_[miss(fix) / 0.002, fix / FIX_SPREAD]
+    def residual(guess) -> np.ndarray:
+        desk = np.mean([q[2] for q in tips(guess[:5])])
+        return np.r_[miss(guess) / 0.002, guess[:5] / FIX_SPREAD, desk / DESK_SPREAD]
 
-    fix = np.zeros(5)
-    nudge = np.array([0.01, 0.01, 0.01, 1e-5, 1e-5])
-    for _ in range(40):
-        now = residual(fix)
-        jac = np.stack([(residual(fix + nudge * (np.arange(5) == k)) - now) / nudge[k] for k in range(5)], axis=1)
+    start = tips(np.zeros(5))
+    guess = np.r_[np.zeros(5), (side(start, 0, 1) + side(start, 2, 3)) / 2, (side(start, 1, 2) + side(start, 3, 0)) / 2]
+    nudge = np.array([0.01, 0.01, 0.01, 1e-5, 1e-5, 1e-5, 1e-5])
+    reach = np.r_[FIX_SPREAD, 0.05, 0.05]
+    for _ in range(60):
+        now = residual(guess)
+        jac = np.stack([(residual(guess + nudge * (np.arange(7) == k)) - now) / nudge[k] for k in range(7)], axis=1)
         step = np.linalg.lstsq(jac, -now, rcond=None)[0]
-        fix = fix + np.clip(step, -FIX_SPREAD, FIX_SPREAD)
-        if np.abs(step / FIX_SPREAD).max() < 1e-5:
+        guess = guess + np.clip(step, -reach, reach)
+        if np.abs(step / reach).max() < 1e-5:
             break
-    return fix, float((residual(fix) ** 2).sum()), float(np.abs(miss(fix)).max() * 1000)
+    worst = float(np.abs(miss(guess)).max() * 1000)
+    width, height = guess[5:] * 1000
+    LOGGER.info("Sheet %.0f x %.0f mm, worst mismatch %.1f mm, fix %s", width, height, worst, np.round(guess[:5], 3))
+    if worst > 6.0 or np.abs(guess[:5] / FIX_SPREAD).max() > 3.5:
+        raise RobotError("这四个角连不成一张长方形的纸")
+    if not SHEET_MM[0] <= min(width, height) <= max(width, height) <= SHEET_MM[1]:
+        raise RobotError(f"标的范围是 {width / 10:.0f}×{height / 10:.0f} 厘米，每边要在 10 到 33 厘米之间")
+    return Geometry(to_degrees, guess[:5]), float(width), float(height)
 
 
 def _homography(source, target) -> np.ndarray:
@@ -394,6 +397,8 @@ class TicTacToe:
         self.image: list[list[float]] | None = None  # where the camera sees the sheet's corners
         self.seen_board: list[list[float]] | None = None  # the board in the last picture
         self.trim_mm = START_CLEARANCE_MM
+        self.sheet: Sheet | None = None  # set while the four corners make sense
+        self.problem: str | None = None  # why they do not
         self.board = [""] * 9
         self.playing = False
         self.paper: list[float] = [0.0] * 9  # ink seen after the last move
@@ -410,10 +415,19 @@ class TicTacToe:
                 raise ValueError("bad pose")
             self.corners, self.look, self.image = corners, look, saved["image"]
             self.trim_mm = min(MAX_TRIM_MM, max(MIN_TRIM_MM, float(saved["trim_mm"])))
+            self._fit()
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError):
             LOGGER.warning("Ignoring unreadable board calibration %s", self.path)
+
+    def _fit(self) -> None:
+        self.sheet = self.problem = None
+        if all(c is not None for c in self.corners):
+            try:
+                self.sheet = Sheet(self.corners, self.arm.to_degrees)
+            except (RobotError, np.linalg.LinAlgError) as exc:
+                self.problem = str(exc) if isinstance(exc, RobotError) else "这四个角连不成一张长方形的纸"
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -427,6 +441,8 @@ class TicTacToe:
             "guiding": self.arm.guiding,
             "corners": [c is not None for c in self.corners],
             "look": self.look is not None,
+            "size_cm": [round(self.sheet.width / 10), round(self.sheet.height / 10)] if self.sheet else None,
+            "problem": self.problem,
             "image": self.image,
             "seen_board": self.seen_board,
             "trim_mm": self.trim_mm,
@@ -437,11 +453,13 @@ class TicTacToe:
 
     def missing(self) -> str | None:
         if any(c is None for c in self.corners):
-            return "还没标好 A4 纸的四个角"
+            return "还没标好纸的四个角"
+        if self.sheet is None:
+            return self.problem
         if self.look is None:
             return "还没设看桌面的位置"
         if self.image is None:
-            return "还没在画面里点 A4 纸的四个角"
+            return "还没在画面里点纸的四个角"
         return None
 
     def teach(self, what: str) -> str:
@@ -453,22 +471,27 @@ class TicTacToe:
             self.look = pose
             self.image = None
         else:
-            index = int(what)
-            corners = list(self.corners)
-            corners[index] = pose
-            if all(c is not None for c in corners):
-                fit_sheet(corners, self.arm.to_degrees)
-            else:
-                self.trim_mm = START_CLEARANCE_MM
-            self.corners = corners
+            # Always keep the new point: refusing it would leave no way to
+            # replace a wrong set one corner at a time.
+            self.corners = [pose if k == int(what) else c for k, c in enumerate(self.corners)]
             self.trim_mm = max(self.trim_mm, START_CLEARANCE_MM)  # the height may have changed
+            self._fit()
         self.playing = False
         self._save()
+        if what != "look" and self.sheet is not None:
+            width, height = self.status()["size_cm"]
+            return f"四个角都对上了，量出来大约 {width}×{height} 厘米。"
+        if what != "look" and self.problem:
+            return f"{self.problem}。把四个角按顺序再标一遍，或者点“清空重标”。"
         return "记住了。"
 
-    def forget_corners(self) -> None:
+    def forget(self) -> None:
+        """Start the calibration over."""
         self.corners = [None] * 4
+        self.look = self.image = self.seen_board = None
+        self.trim_mm = START_CLEARANCE_MM
         self.playing = False
+        self._fit()
         self._save()
 
     def set_image(self, points) -> None:
@@ -489,9 +512,6 @@ class TicTacToe:
 
     # Motion
 
-    def _sheet(self) -> Sheet:
-        return Sheet(self.corners, self.arm.to_degrees)
-
     def _play(self, frames: list[dict[str, float]]) -> None:
         if self.arm.stopped:
             raise RobotError("已经停下了。")
@@ -504,7 +524,7 @@ class TicTacToe:
         return self._read()
 
     def _read(self) -> list[float]:
-        sheet = self._sheet()
+        sheet = self.sheet
         to_sheet = _homography(self.image, sheet.outline())
         shots = []
         for _ in range(8):
@@ -525,7 +545,7 @@ class TicTacToe:
 
     def draw(self, lines, extra_mm: float = 0.0, board=None) -> None:
         """Plan the whole path first, so an unreachable point moves nothing."""
-        sheet = self._sheet()
+        sheet = self.sheet
         frames = self._plan(sheet, board or self._board_on_sheet(sheet), lines, extra_mm)
         if self.arm.grip_goal is None and not self.arm.grip()["held"]:
             raise RobotError("夹爪里没有笔，请先放好笔。")
@@ -557,14 +577,14 @@ class TicTacToe:
         self._require_ready()
         note("我试画一个叉，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(cross(4), extra_mm, self._middle(self._sheet(), OWN_BOARD_MM))
+        self.draw(cross(4), extra_mm, self._middle(self.sheet, OWN_BOARD_MM))
         return "画完了。没碰到纸就点“低一点”，压得太重就点“高一点”。"
 
     def draw_grid(self, note) -> str:
         self._require_ready()
         note("我来画棋盘，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(GRID, board=self._middle(self._sheet(), OWN_BOARD_MM))
+        self.draw(GRID, board=self._middle(self.sheet, OWN_BOARD_MM))
         return "棋盘画好了。"
 
     def start(self, me_first: bool, note) -> str:
@@ -575,7 +595,7 @@ class TicTacToe:
         time.sleep(HANDS_OFF_S)
         self.seen_board = None  # a new sheet, wherever it lies
         self.paper = self._look()
-        sheet = self._sheet()
+        sheet = self.sheet
         self._plan(sheet, self._board_on_sheet(sheet), GRID[:4])  # every cell within reach?
         if new_marks([0.0] * 9, self.paper, self.board):
             return "棋盘上好像已经有东西了，请换一张空棋盘，再说“下井字棋”。"

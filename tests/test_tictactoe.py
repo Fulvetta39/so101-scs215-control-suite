@@ -24,7 +24,7 @@ def to_degrees(joint, units):
     return units * SPAN[joint] / 200 * 300 / 1024
 
 
-def corner_poses(true: Geometry, x=0.14, z=0.02):
+def corner_poses(true: Geometry, x=0.14, z=0.0):
     """Four corners of an A4 sheet in front of the arm, the pen flatter when far."""
     seed = {"shoulder_pan": 0.0, "shoulder_lift": 20.0, "elbow_flex": 30.0, "wrist_flex": 30.0, "wrist_roll": -81.0, "gripper": 4.0}
     points = [(x + 0.21, 0.1485), (x + 0.21, -0.1485), (x, -0.1485), (x, 0.1485)]
@@ -63,30 +63,30 @@ def test_points_on_the_sheet_are_right_even_with_wrong_zeros_and_pen_length() ->
     real = Geometry(to_degrees, (4.0, -4.0, 5.0, 0.02, 0.01))
     corners, points = corner_poses(real)
     sheet = Sheet(corners, to_degrees)
-    assert (sheet.width, sheet.height) == (297.0, 210.0)
+    assert sheet.width == pytest.approx(297, rel=0.12) and sheet.height == pytest.approx(210, rel=0.12)
     worst_xy = worst_z = 0.0
     for u in np.linspace(0, 1, 7):
         for v in np.linspace(0, 1, 7):
-            got = real.tip(sheet.pose(u * 297, v * 210, 0.0)) * 1000
+            got = real.tip(sheet.pose(u * sheet.width, v * sheet.height, 0.0)) * 1000
             w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
             want = [sum(k * p[a] for k, p in zip(w, points)) * 1000 for a in (0, 1)]
             worst_xy = max(worst_xy, float(np.hypot(got[0] - want[0], got[1] - want[1])))
-            worst_z = max(worst_z, abs(float(got[2]) - 20))
-    assert worst_xy < 3.0 and worst_z < 1.5, (worst_xy, worst_z)
+            worst_z = max(worst_z, abs(float(got[2])))
+    assert worst_xy < 4.0 and worst_z < 3.0, (worst_xy, worst_z)
     lifted = real.tip(sheet.pose(150, 105, 25.0))[2] - real.tip(sheet.pose(150, 105, 0.0))[2]
     assert 0.022 < lifted < 0.028
 
 
 def test_corners_that_are_not_a_sheet_are_refused() -> None:
     corners, _ = corner_poses(Geometry(to_degrees))
-    with pytest.raises(RobotError, match="A4"):
+    with pytest.raises(RobotError, match="四个角"):
         Sheet([corners[0], corners[2], corners[1], corners[3]], to_degrees)
 
 
 def test_pen_stays_lifted_between_strokes_and_never_goes_below_the_set_height() -> None:
     geometry = Geometry(to_degrees)
     sheet = Sheet(corner_poses(geometry)[0], to_degrees)
-    heights = [geometry.tip(f)[2] * 1000 - 20 for f in sheet.strokes(board_at(turn=20), ttt.cross(0), 2.0)]
+    heights = [geometry.tip(f)[2] * 1000 for f in sheet.strokes(board_at(turn=20), ttt.cross(0), 2.0)]
     assert min(heights) == pytest.approx(2.0, abs=0.3)
     assert heights[0] == pytest.approx(27.0, abs=0.3) and heights[-1] == pytest.approx(27.0, abs=0.3)
 
@@ -162,6 +162,14 @@ def test_no_board_means_none_not_a_guess() -> None:
     assert find_board(cv2.imencode(".jpg", frame)[1].tobytes(), TO_SHEET) is None
 
 
+def test_the_first_real_calibration_is_a_small_sheet() -> None:
+    # Corners Noct taught on the real arm, 2026-12-20; only A4 was accepted then.
+    taught = [(-29.5, -43.4, 69.4, 53.3), (27.6, -52.2, 71.0, 60.9), (16.4, 29.0, -5.2, 52.0), (-15.8, 32.5, -9.9, 52.3)]
+    names = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex")
+    sheet = Sheet([{**dict(zip(names, q)), "wrist_roll": -80.5, "gripper": 3.5} for q in taught], to_degrees)
+    assert 140 < sheet.width < 190 and 105 < sheet.height < 150
+
+
 @pytest.fixture
 def game(tmp_path: Path):
     arm = ArmController(RobotSettings(poses_file=tmp_path / "poses.json"))
@@ -196,7 +204,7 @@ def calibrate(g: TicTacToe, monkeypatch) -> None:
 
 
 def test_needs_calibration_first(game) -> None:
-    with pytest.raises(RobotError, match="A4"):
+    with pytest.raises(RobotError, match="四个角"):
         game.start(True, lambda _t: None)
 
 
@@ -312,3 +320,22 @@ def test_page_and_voice_reach_the_game(monkeypatch, tmp_path: Path) -> None:
         runtime.see_act._thread.join(timeout=20)
         state = client.get("/api/tictactoe").json()
         assert state["playing"] and "你先下" in state["run"]["lines"][-1]["text"]
+
+
+def test_wrong_corners_can_be_replaced_one_by_one_or_cleared(game, monkeypatch) -> None:
+    good, _ = corner_poses(Geometry(game.arm.to_degrees))
+    game.arm.start_guiding()
+
+    def mark(k, pose):
+        monkeypatch.setattr(game.arm, "guided_positions", lambda: dict(pose))
+        return game.teach(str(k))
+
+    for k, wrong in enumerate((0, 2, 1, 3)):  # two corners swapped
+        said = mark(k, good[wrong])
+    assert "再标一遍" in said and "长方形" in game.missing()
+    for k in range(4):
+        said = mark(k, good[k])
+    assert "都对上了" in said and game.sheet is not None
+    game.forget()
+    assert game.status()["corners"] == [False] * 4 and game.missing()
+    game.arm.finish_guiding()

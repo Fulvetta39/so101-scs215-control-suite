@@ -41,15 +41,15 @@
       <aside>
         <section>
           <h2>1. 用手标位置</h2>
-          <p>先用一只手托住手臂，再点“放松手臂”，它会立刻没力气。夹爪会一直夹着笔。在它面前平放一张 A4 纸，笔尖依次轻轻碰纸的 1、2、3、4 号角（顺着一个方向转一圈），每到一个角点一下对应的按钮。够不到或画面里放不下，就把纸对折再标。</p>
+          <p>先用一只手托住手臂，再点“放松手臂”，它会立刻没力气。夹爪会一直夹着笔。在它面前平放一张长方形的纸（对折的 A4 最合适，每边 10 到 33 厘米都行），笔尖依次轻轻碰纸的 1、2、3、4 号角（顺着一个方向转一圈），每到一个角点一下对应的按钮。标完会显示量出来的大小，和实际差不多就对了。够不到或画面里放不下，就换小一点的纸。</p>
           <div class="row"><button id="relax">放松手臂</button>
             <button data-corner="0">角 1</button><button data-corner="1">角 2</button><button data-corner="2">角 3</button><button data-corner="3">角 4</button></div>
           <p style="margin-top: 10px">纸别动。把手臂抬高，让整张纸都在画面里，笔尽量别挡住纸。</p>
-          <div class="row"><button id="look">从这里看桌面</button><button id="hold">扶好了，锁住</button></div>
+          <div class="row"><button id="look">从这里看桌面</button><button id="hold">扶好了，锁住</button><button id="forget">清空重标</button></div>
         </section>
         <section>
           <h2>2. 在画面里点纸的四个角</h2>
-          <p>按刚才同样的 1、2、3、4 顺序，在左边画面里点 A4 纸的四个角。点完纸就可以拿走了。</p>
+          <p>按刚才同样的 1、2、3、4 顺序，在左边画面里点纸的四个角。点完纸就可以拿走了。</p>
           <button id="pick">开始点</button>
         </section>
         <section>
@@ -108,6 +108,7 @@
       }
       $("relax").onclick = () => { if (confirm("手托稳了吗？点确定后手臂会立刻没力气。")) post("relax"); };
       $("hold").onclick = () => post("hold");
+      $("forget").onclick = () => post("forget");
       $("look").onclick = () => post("look");
       $("stop").onclick = async () => { await fetch("/api/stop", { method: "POST" }); say("已停止。"); refresh(); };
       $("resume").onclick = async () => { await fetch("/api/resume", { method: "POST" }); say("已恢复。"); refresh(); };

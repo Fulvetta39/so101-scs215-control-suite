@@ -558,6 +558,11 @@ def _game_action(runtime: Runtime, action: str, body: GameRequest) -> str:
         return "记住了。"
     if action in ("corner", "look"):
         return game.teach("look" if action == "look" else str(body.corner))
+    if action == "forget":
+        if runtime.see_act is not None and runtime.see_act.running:
+            raise RobotError("还在做上一个动作，请稍等，或者说“停”。")
+        game.forget()
+        return "清空了，从 1 号角重新标。"
     if action == "hold":
         arm.finish_guiding()
         return "锁住了，可以松手。"
