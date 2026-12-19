@@ -27,12 +27,18 @@ DISCARD = re.compile(r"(不要|删掉|丢掉|算了).*(这个|刚才)|不存了"
 SAVE = re.compile(r"(存|保存|记住|存起来|记下来).{0,4}?(叫|叫做|名字是|名字叫|命名为|为)\s*[“\"']?(?P<name>[^”\"'。！!？?，,]+)")
 SAVE_NO_NAME = re.compile(r"^(存|保存|记住|存起来|记下来)(吧|一下|起来)?[。！!]?$")
 PLAY_DRAFT = re.compile(r"^(播放|放一下|放一遍|再放一遍|回放|试一下|看看|做一下|做一遍|演示一下)(刚才的|刚刚的|这个)?(动作)?[。！!]?$")
+# "就刚刚", "就是刚才录的", "播放刚才拍的那个": only means one thing while a draft waits.
+PLAY_JUST_NOW = re.compile(
+    r"^(就是?|[这這]?是|播放|放|回放|做)?(一下|一遍)?(你)?[刚剛][刚剛才](你)?[刚剛]?(录|錄|拍|学|學)?(的|好的|那个|那個|这个|這個)*(动作|動作)?[呀啊吧嘛]?$"
+)
 LIST = re.compile(r"(会|有)(什么|哪些)(动作)?|动作库|学会了(什么|哪些)")
 
 
 def short_error(exc: BaseException | str) -> str:
     """One short Chinese line for the chat instead of a raw driver message."""
     text = str(exc)
+    if "voltage" in text.lower():
+        return "供电电压太低，机械臂已停下。请检查电源线。"
     for needle, nice in (
         ("id_=", None),
         ("status packet", None),
@@ -91,6 +97,8 @@ def parse(text: str, library: list[str], has_draft: bool) -> Command | None:
         return Command("discard")
     if LIST.search(said):
         return Command("list")
+    if has_draft and PLAY_JUST_NOW.match(said):
+        return Command("play_draft")
     if PLAY_DRAFT.match(said):
         return Command("play_draft") if has_draft else None
     # A saved action named anywhere in a short request plays it.

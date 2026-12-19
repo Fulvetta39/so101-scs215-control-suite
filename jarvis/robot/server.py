@@ -371,13 +371,16 @@ async def voice(
         return {"heard": said, "reply": await asyncio.to_thread(runtime.commands.run, quick), "command": "stop"}
     if quick is not None:
         await asyncio.to_thread(_quiet_follow, runtime)
-    if runtime.voice is None:
+    # Nor does playing back what was just recorded: the model kept asking "which one?".
+    if runtime.voice is None or (quick is not None and quick.kind == "play_draft"):
         if quick is None:
             return {"heard": said, "reply": "语音服务未就绪，只能听懂固定的说法。", "command": None}
         try:
             reply = await asyncio.to_thread(runtime.commands.run, quick)
         except RobotError as exc:
             reply = str(exc)
+        if runtime.voice is not None:
+            runtime.voice.remember(said, reply)
         return {"heard": said, "reply": reply, "command": quick.kind}
     try:
         try:
@@ -719,6 +722,9 @@ async def resume(request: Request) -> dict:
             result = await asyncio.to_thread(runtime.arm.resume_from_emergency)
         except RobotError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            LOGGER.warning("resume failed: %s", exc)
+            raise HTTPException(status_code=503, detail=short_error(exc)) from exc
     return result
 
 
@@ -832,9 +838,16 @@ async def imitate(request: Request, body: WatchedMotion) -> dict:
     runtime = runtime_from_request(request)
     samples = [HandSample(s.t, s.dx, s.dy, s.droll) for s in body.samples]
     async with runtime.servo_lock:
-        return await _skill_call(
+        return _remember_recording(runtime, await _skill_call(
             runtime.teacher.learn_from_watching, body.name, samples, body.hand_ratio, body.draft
-        )
+        ))
+
+
+def _remember_recording(runtime: Runtime, result: dict) -> dict:
+    """So the model knows what "刚才那个" is."""
+    if runtime.voice is not None:
+        runtime.voice.remember("（用户做示范，你在看）", result["message"])
+    return result
 
 
 @app.post("/api/skills/imitate-arm")
@@ -845,7 +858,7 @@ async def imitate_arm(request: Request, body: WatchedArmMotion) -> dict:
     runtime = runtime_from_request(request)
     samples = [ArmSample(s.t, s.dshoulder, s.delbow, s.dwrist) for s in body.samples]
     async with runtime.servo_lock:
-        return await _skill_call(
+        return _remember_recording(runtime, await _skill_call(
             runtime.teacher.learn_arm_from_watching,
             body.name,
             samples,
@@ -853,7 +866,7 @@ async def imitate_arm(request: Request, body: WatchedArmMotion) -> dict:
             body.side,
             body.mirror,
             body.draft,
-        )
+        ))
 
 
 @app.post("/api/skills/draft/play")

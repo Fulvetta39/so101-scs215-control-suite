@@ -205,7 +205,8 @@
       $("resume").addEventListener("click", async () => {
         if (!window.confirm("请确认机械臂周围清空、急停可触达。是否恢复？")) return;
         const response = await fetch("/api/resume", { method: "POST" });
-        note(response.ok ? "已恢复。" : "恢复失败，请查看服务状态。");
+        const why = response.ok ? null : (await response.json().catch(() => ({}))).detail;
+        note(response.ok ? "已恢复。" : why || "恢复失败，请查看服务状态。");
         refreshStatus();
       });
 

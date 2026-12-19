@@ -243,7 +243,17 @@ class LeRobotArm:
     def hold(self) -> None:
         with self._lock:
             robot = self._require_robot()
-            with_port_recovery(robot, robot.bus.disable_torque)
+            failed = []
+            for joint in JOINTS:  # one bad servo must not leave the others powered
+                try:
+                    with_port_recovery(robot, lambda: robot.bus.disable_torque([joint], num_retry=2))
+                except RuntimeError as exc:
+                    # The servo answered, and did it, but flagged a fault (low voltage).
+                    LOGGER.warning("Torque off on %s with a fault flag: %s", joint, exc)
+                except Exception as exc:
+                    failed.append(f"{joint}: {exc}")
+            if failed:
+                raise RobotError("卸力没有全部成功：" + "；".join(failed))
 
     def freeze(self) -> None:
         """Stop in place with torque kept on: goal := present position."""

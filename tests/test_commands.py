@@ -355,3 +355,44 @@ def test_garbled_input_is_not_acted_on() -> None:
     assert not looks_garbled("别看我了")
     assert not looks_garbled("小贾，向左转20度")
     assert not looks_garbled("look at me")
+
+
+@pytest.mark.parametrize("said", ["播放", "就剛剛", "就刚刚", "這是你剛才剛拍的呀", "播放刚才录的动作", "刚才那个"])
+def test_just_recorded_motion_plays_without_asking(said) -> None:
+    assert parse(said, [], True).kind == "play_draft"
+    assert parse(said, [], False) is None
+
+
+def test_other_sentences_about_just_now_go_to_the_model() -> None:
+    for said in ("刚才你看到了什么", "刚刚为什么停了", "刚才的不要了吧", "刚才往左一点"):
+        command = parse(said, [], True)
+        assert command is None or command.kind != "play_draft", said
+
+
+def test_low_voltage_is_named() -> None:
+    from jarvis.robot.commands import short_error
+
+    raw = "Failed to read 'Present_Position' on id_=1 after 3 tries. [RxPacketError] Input voltage error!"
+    assert "供电电压太低" in short_error(raw)
+
+
+def test_torque_off_reaches_every_joint_when_one_reports_a_fault() -> None:
+    from jarvis.robot.robot import JOINTS, LeRobotArm, RobotError
+
+    asked = []
+
+    def disable(joints, num_retry=0):
+        asked.extend(joints)
+        if joints == ["shoulder_pan"]:
+            raise RuntimeError("[RxPacketError] Input voltage error!")
+        if joints == ["gripper"] and silent:
+            raise ConnectionError("There is no status packet!")
+
+    arm = LeRobotArm(SimpleNamespace())
+    arm._robot = SimpleNamespace(bus=SimpleNamespace(disable_torque=disable))
+    silent = False
+    arm.hold()
+    assert asked == list(JOINTS)
+    silent = True
+    with pytest.raises(RobotError, match="gripper"):
+        arm.hold()
