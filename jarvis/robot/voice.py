@@ -83,6 +83,20 @@ def fix_terms(text: str) -> str:
     return text.replace("甲爪", "夹爪").replace("夾爪", "夹爪")
 
 
+_DRAW_BOARD = re.compile(r"[画畫][^，。,]{0,8}(?:棋盘|棋盤|格子|井字)")
+_BOARD_DONE = re.compile(r"[画畫](?:好|完|了)")
+_YOU_FIRST = re.compile(r"你先(?:下|走|来|來|手|画|畫)?(?:吧|呀|啊)?(?:$|[，。！,.! ])")
+
+
+def game_tool(text: str, tool: str, args: dict) -> tuple[str, dict]:
+    """The router's choice of game step, held to what was really said."""
+    if tool == "draw_tictactoe_board" and (_BOARD_DONE.search(text) or not _DRAW_BOARD.search(text)):
+        tool, args = "play_tictactoe", {"first": "user"}  # only an outright request draws a board
+    if _YOU_FIRST.search(text) and tool in ("play_tictactoe", "tictactoe_moved") and not re.search(r"[等让讓]你先|我先", text):
+        tool, args = "play_tictactoe", {"first": "me"}
+    return tool, args
+
+
 BARE_SHIFT = re.compile(r"^(?:再)?(?:往|向)(后|後|前)(?:面)?(?:退|移|移动|移動|走)?(一点|一點|点|點)?[。，！!.]?$")
 
 
@@ -285,7 +299,8 @@ class VoiceService:
             say = str(args.pop("say", "") or "").strip()
             if call.function.name == "see_and_act" and args.get("task"):
                 args["task"] = keep_sum(text, str(args["task"]))
-            intent = Intent(call.function.name, say, args)
+            tool, args = game_tool(text, call.function.name, args)
+            intent = Intent(tool, say, args)
         self.remember(text, intent.say)
         return intent
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import math
+
 import cv2
 import numpy as np
 import pytest
@@ -222,7 +224,8 @@ def test_the_first_real_calibration_is_a_small_sheet() -> None:
 
 
 @pytest.fixture
-def game(tmp_path: Path):
+def game(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(ttt, "GRIPPER", [[2.0, 2.0], [2.1, 2.0], [2.0, 2.1]])  # not in the test pictures
     arm = ArmController(RobotSettings(poses_file=tmp_path / "poses.json"))
     arm.settings.joint_limits["shoulder_lift"] = (-100.0, 100.0)  # as on the real arm
     arm.connect()
@@ -241,6 +244,13 @@ def game(tmp_path: Path):
     arm.backend.send_positions = pinched
     yield g
     arm.disconnect()
+
+
+def jump(arm):
+    """Stands in for a motion: the arm is at its end at once."""
+    def play(frames, watch=None) -> None:
+        arm.backend.positions = {**arm.backend.positions, **frames[-1]}
+    return play
 
 
 def calibrate(g: TicTacToe, monkeypatch) -> None:
@@ -353,7 +363,7 @@ def drawn_cell(game, cell: int) -> int:
 def test_plays_a_whole_game(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
+    monkeypatch.setattr(game, "_play", jump(game.arm))
     strokes = []
 
     def draw(lines, extra_mm=0.0, board=None):
@@ -379,22 +389,22 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
 def test_a_used_board_is_refused(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
+    monkeypatch.setattr(game, "_play", jump(game.arm))
     game.circles += [3, 7]
     assert "换一张空棋盘" in game.start(False, lambda _t: None)
     assert not game.playing
 
 
-@pytest.mark.parametrize("begin", ["start", "start me first", "moved"])
+@pytest.mark.parametrize("begin", ["start", "moved"])
 def test_a_circle_drawn_before_the_game_began_is_the_first_move(game, monkeypatch, begin) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
+    monkeypatch.setattr(game, "_play", jump(game.arm))
     monkeypatch.setattr(game, "draw", lambda lines: game.crosses.append(
         drawn_cell(game, next(c for c in range(9) if ttt.cross(c) == lines))))
     game.circles.append(3)
     quiet = lambda _t: None
-    said = game.human_moved(quiet) if begin == "moved" else game.start(begin != "start", quiet)
+    said = game.human_moved(quiet) if begin == "moved" else game.start(False, quiet)
     assert "该你了" in said and game.playing
     assert sorted(game.board) == [""] * 7 + ["O", "X"]
     assert drawn_cell(game, game.board.index("O")) == 3
@@ -434,7 +444,7 @@ def test_page_and_voice_reach_the_game(monkeypatch, tmp_path: Path) -> None:
         client.post("/api/tictactoe/hold", json={})
         assert client.post("/api/tictactoe/image", json={"points": PIXELS}).json()["ready"]
         runtime.game.frame, runtime.game.settle_s = paper, 0.0
-        monkeypatch.setattr(runtime.game, "_play", lambda frames, watch=None: None)
+        monkeypatch.setattr(runtime.game, "_play", jump(runtime.arm))
         assert server._act(runtime, Intent("play_tictactoe", "", {"first": "user"}))[1] == "see_act"
         runtime.see_act._thread.join(timeout=20)
         state = client.get("/api/tictactoe").json()
@@ -505,6 +515,7 @@ def moved_pen(game, monkeypatch, out_mm: float, left_mm: float, board=False):
             if last is not None and here is not None:
                 ink_on_sheet.append((last, here))
             last = here
+        jump(game.arm)(frames)
 
     game.seen = seen
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
@@ -529,7 +540,7 @@ def test_a_pen_that_moved_is_corrected_from_where_the_test_cross_lands(game, mon
 def test_a_pen_that_misses_the_paper_changes_nothing(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
+    monkeypatch.setattr(game, "_play", jump(game.arm))
     game.seen = lambda: cv2.imencode(".jpg", np.full((480, 800), 190, np.uint8))[1].tobytes()
     assert "低一点" in game.test_cross(lambda _t: None)
     assert game.shift == [0.0, 0.0]
@@ -572,19 +583,97 @@ def test_a_pen_pressed_into_the_paper_is_raised_but_never_lowered(game, monkeypa
     game.arm.backend.send_positions = send
 
 
-def test_the_arm_tries_again_when_it_is_not_back_at_the_viewing_pose(game, monkeypatch) -> None:
+def test_a_sagging_arm_is_brought_exactly_to_the_viewing_pose(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
+    sag = {"shoulder_lift": 3.0, "elbow_flex": -2.5}  # degrees short of wherever it is sent
+    real = dict(game.look)
+
+    def play(frames, watch=None) -> None:
+        real.update({j: frames[-1][j] + game.arm.to_units(j, sag.get(j, 0.0)) for j in JOINTS})
+
+    monkeypatch.setattr(game, "_play", play)
+    monkeypatch.setattr(game.arm, "positions", lambda: dict(real))
+    game._to_look()
+    off = [abs(game.arm.to_degrees(j, real[j] - game.look[j])) for j in JOINTS if j != "gripper"]
+    assert max(off) <= ttt.LOOK_DEG
+
+
+def test_an_arm_that_cannot_get_back_up_says_so(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    drooping = {**game.look, "elbow_flex": game.look["elbow_flex"] + 15}
     plays = []
     monkeypatch.setattr(game, "_play", lambda frames, watch=None: plays.append(frames))
-    viewing = dict(game.look)
-    drooping = {**viewing, "elbow_flex": viewing["elbow_flex"] + 15}
-    seen = iter([drooping, drooping, drooping, viewing])  # before and after each try
-    monkeypatch.setattr(game.arm, "positions", lambda: next(seen))
-    game._back_to(viewing)
-    assert len(plays) == 2 and plays[1][0] == pytest.approx(drooping)
-    monkeypatch.setattr(game.arm, "positions", lambda: drooping)
+    monkeypatch.setattr(game.arm, "positions", lambda: dict(drooping))
     with pytest.raises(RobotError, match="抬回"):
-        game._back_to(viewing)
+        game._to_look()
+    assert 2 <= len(plays) <= 5 and plays[1][0] == pytest.approx(drooping)  # a few fresh starts, no more
+
+
+def test_far_cells_are_reached_by_lifting_with_a_flatter_pen(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    sheet = game.sheet
+    solve, tried = sheet.geometry.solve, []
+
+    def short(target, seed):  # lifted, this arm only gets there with the pen leaning out
+        if target[2] > min(t[2] for t in sheet.tips) + 0.02:
+            tried.append(target[3])
+            if target[3] > max(t[3] for t in sheet.tips) - math.radians(4):
+                raise RobotError("这个位置笔够不到，请把棋盘挪近一点。")
+        return solve(target, seed)
+
+    board = [[70, 45], [140, 45], [140, 115], [70, 115]]
+    plain = sheet.strokes(board, [ttt.centre(4)], 0.0)
+    monkeypatch.setattr(sheet.geometry, "solve", short)
+    leaning = sheet.strokes(board, [ttt.centre(4)], 0.0)
+    assert tried
+    at_paper = lambda frames: [sheet.geometry.tip(f) for f in frames if sheet.geometry.tip(f)[2] < min(map(lambda f: sheet.geometry.tip(f)[2], frames)) + 0.0005]
+    assert np.allclose(at_paper(plain)[0], at_paper(leaning)[0], atol=0.002)  # the same on the paper
+
+
+def test_settings_are_saved_though_windows_holds_the_file_for_a_moment(game, monkeypatch) -> None:
+    replace, refused = Path.replace, []
+
+    def busy(self, target):
+        if len(refused) < 2:
+            refused.append(1)
+            raise PermissionError("in use")
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    game.adjust(-1)
+    assert len(refused) == 2 and game.path.exists()
+
+
+def test_me_first_does_not_invent_a_circle(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(game, "_look_for_board", lambda note, first=True: [0.03] + [0.0] * 8)  # a smudge
+    monkeypatch.setattr(game, "_my_turn", lambda note: "drew")
+    assert game.start(True, lambda _t: None) == "drew" and game.board == [""] * 9
+    monkeypatch.setattr(game, "_look_for_board", lambda note, first=True: [0.2] + [0.0] * 8)
+    assert "第 1 行第 1 列" in game.start(True, lambda _t: None) and not game.playing
+
+
+def test_says_which_way_to_slide_a_hidden_or_distant_board(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    game.seen_board = find_board(game.seen(), TO_SHEET)
+    x, y = np.mean(game.seen_board, axis=0)
+    monkeypatch.setattr(ttt, "GRIPPER", [[x - 0.02, y - 0.02], [x + 0.02, y - 0.02], [x, y + 0.02]])
+    with pytest.raises(RobotError, match="远离机械臂"):
+        game._check_place()
+    monkeypatch.setattr(ttt, "GRIPPER", [[2.0, 2.0], [2.1, 2.0], [2.0, 2.1]])
+    game._check_place()
+    plan, calls = game._plan, []
+
+    def far(*args):
+        calls.append(args)
+        if len(calls) < 4:
+            raise RobotError("这个位置笔够不到，请把棋盘挪近一点。")
+        return plan(*args)
+
+    monkeypatch.setattr(game, "_plan", far)
+    with pytest.raises(RobotError, match="往机械臂这边挪大约 2 厘米"):
+        game._check_place()
 
 
 @pytest.mark.parametrize("drift", [(0, 0), (14, -9), (-22, 6)])

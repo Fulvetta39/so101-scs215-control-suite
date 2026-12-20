@@ -54,11 +54,18 @@ PRESS_MM = 1.5  # how far the arm may be pushed up by the paper while drawing
 RISE_DEG_S = 30.0  # on the way back to the viewing pose
 FOREARM_LATE = 0.35  # share of that way during which only the upper arm moves
 PLACE_BOARD_S = 40.0  # time to slide a badly placed board into view
-BACK_DEG = 4.0  # how exactly the arm has to return to the viewing pose
+LOOK_DEG = 1.0  # how exactly the arm should stand in the viewing pose; positions are read from there
+BACK_DEG = 2.5  # any worse and the board would be misplaced by centimetres
+MAX_LEAN_DEG = 6.0  # how far beyond the viewing pose a sagging joint may be sent
+FLATTER_DEG = (0.0, 5.0, 10.0, 15.0)  # flatter pen while lifted: that is where the reach ends first
+FIRST_INK = 0.04  # the opening circle has nothing to be compared with: no smudge or shadow
+# Where the gripper and the pen are in the picture from the viewing pose (shares).
+GRIPPER = [[0.27, 1.0], [0.34, 0.77], [0.40, 0.75], [0.42, 0.69], [0.48, 0.69], [0.54, 0.79], [0.66, 0.77], [0.74, 1.0]]
+PAPER_MOVED_MM = 5.0  # the pen dragged the paper along
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
 MAX_SHIFT_MM = 50.0  # a pen that moved further has to be calibrated again
-OUTSIDE = 0.06  # how far past the sheet (share of its size) the pen may go
+OUTSIDE = 0.10  # how far past the sheet (share of its size) the pen may go
 
 LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
 
@@ -213,7 +220,7 @@ class Sheet:
     def outline(self) -> list[list[float]]:
         return [[u * self.width, v * self.height] for u, v in UNIT]
 
-    def pose(self, x: float, y: float, height_mm: float, spare_mm: float = 0.0) -> dict[str, float]:
+    def pose(self, x: float, y: float, height_mm: float, spare_mm: float = 0.0, flatter_deg: float = 0.0) -> dict[str, float]:
         u, v = x / self.width, y / self.height
         du, dv = OUTSIDE + spare_mm / self.width, OUTSIDE + spare_mm / self.height
         if not (-du <= u <= 1 + du and -dv <= v <= 1 + dv):
@@ -223,7 +230,7 @@ class Sheet:
         target = sum(k * t for k, t in zip(w, self.tips))
         out = target[:2] / np.linalg.norm(target[:2])
         dx, dy = (self.shift[0] * out + self.shift[1] * np.array([-out[1], out[0]])) / 1000.0
-        target = target + np.array([dx, dy, height_mm / 1000.0, 0.0])
+        target = target + np.array([dx, dy, height_mm / 1000.0, -math.radians(flatter_deg)])
         return self.geometry.solve(target, seed)
 
     def _ground(self, x: float, y: float) -> np.ndarray:
@@ -262,6 +269,15 @@ class Sheet:
         swivels in the gripper. For the same reason the pen never comes straight
         down: it leans outward, so pressing it down alone makes the tip skid away.
         """
+        for flatter in FLATTER_DEG:
+            try:
+                return self._strokes(board, lines, trim_mm, flatter)
+            except RobotError as exc:
+                problem = exc
+        raise problem
+
+    def _strokes(self, board, lines, trim_mm: float, flatter: float) -> list[dict[str, float]]:
+        """`flatter`: degrees the pen leans out when lifted, fading to none at the paper."""
         place = _homography(UNIT, board)
         half = MARK_HALF / 3 * sum(math.dist(board[i], board[(i + 1) % 4]) for i in range(4)) / 4
         segments = []
@@ -279,7 +295,8 @@ class Sheet:
             start = at if at is not None else to
             steps = max(1, math.ceil(math.dist(start, to) / speed * RATE_HZ))
             for i in range(1, steps + 1):
-                frames.append(self.pose(*(a + (b - a) * i / steps for a, b in zip(start, to)), spare_mm=ENTRY_MM))
+                x, y, z = (a + (b - a) * i / steps for a, b in zip(start, to))
+                frames.append(self.pose(x, y, z, ENTRY_MM, flatter * (z - trim_mm) / LIFT_MM))
             at = to
 
         for ends in segments:
@@ -584,7 +601,14 @@ class TicTacToe:
         saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm, "shift_mm": self.shift}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(saved, indent=1), encoding="utf-8")
-        temporary.replace(self.path)
+        for tries in range(10):
+            try:
+                temporary.replace(self.path)
+                return
+            except PermissionError:  # Windows: a virus scanner has the file open for a moment
+                if tries == 9:
+                    raise
+                time.sleep(0.05)
 
     def status(self) -> dict:
         return {
@@ -683,46 +707,101 @@ class TicTacToe:
         return frames
 
     def _to_look(self) -> None:
+        """Go to the viewing pose and make sure of it.
+
+        Places are read off the picture as seen from exactly this pose. A joint
+        that stops short under load is sent a little further until it is there.
+        """
         self._play(self._rise(self.arm.positions()))
+        aim, off = dict(self.look), {}
+        for tries in range(5):
+            time.sleep(self.settle_s)
+            now = self.arm.positions()
+            off = {j: self.arm.to_degrees(j, self.look[j] - now[j]) for j in JOINTS if j != "gripper"}
+            worst = max(abs(v) for v in off.values())
+            if worst <= LOOK_DEG or (tries == 4 and worst <= BACK_DEG):
+                LOGGER.info("At the viewing pose within %.1f degrees after %d corrections", worst, tries)
+                return
+            if tries == 4:
+                break
+            if worst > 10.0:  # a servo that gave up under load needs a fresh start
+                aim = dict(self.look)
+                self._play(self._rise(now))
+                continue
+            for j, v in off.items():
+                most = abs(self.arm.to_units(j, MAX_LEAN_DEG))
+                aim[j] = min(self.look[j] + most, max(self.look[j] - most, aim[j] + self.arm.to_units(j, v)))
+            self._play([aim, aim])
+        LOGGER.warning("Not at the viewing pose, off by %s degrees", {j: round(v, 1) for j, v in off.items()})
+        raise RobotError("手臂没能抬回看棋盘的位置，请检查供电，或者先停下看看有没有卡住。")
 
     def _play(self, frames: list[dict[str, float]], watch=None) -> None:
         if self.arm.stopped:
             raise RobotError("已经停下了。")
         self.teacher.play("下棋", 1.0, _skill={"rate_hz": RATE_HZ, "frames": frames, "watch": watch})
 
-    def _look(self) -> list[float]:
-        """Go to the viewing pose, find the board again, read the ink in its cells."""
-        self._to_look()
-        time.sleep(self.settle_s)
-        return self._read()
-
-    def _look_for_board(self, note) -> list[float]:
-        """The first look at a new sheet: waits while the person slides it into place.
+    def _look_for_board(self, note, first: bool = True) -> list[float]:
+        """Look at the board; waits while the person slides it into place.
 
         The arm must look from its calibrated pose, so it is the paper that moves.
+        `first`: a new sheet, whichever way round; later its cells keep their numbers.
         """
         self._to_look()
-        time.sleep(self.settle_s)
         until, told = time.monotonic() + PLACE_BOARD_S, ""
         while True:
+            if first:
+                self.seen_board = None
             try:
-                ink_seen = self._read()
-                sheet = self.sheet
-                self._plan(sheet, self._board_on_sheet(sheet), GRID[:4])  # every cell within reach?
+                seen = self._read()
+                self._check_place()
                 if not told:
-                    return ink_seen
-                note("看到棋盘了，手先离开")
+                    return seen
+                note("看到棋盘了，手先离开，纸别再动")
                 time.sleep(HANDS_OFF_S)
-                told, self.seen_board = "", None  # once more, without the hand
+                told = ""  # once more, without the hand
                 continue
             except RobotError as exc:
                 if self.arm.stopped or time.monotonic() > until:
                     raise
                 if str(exc) != told:
                     told = str(exc)
-                    note(f"{told}别动手臂，看着画面挪纸，让整个棋盘露在夹爪上方，我等你。")
-                self.seen_board = None
+                    note(f"{told}别动手臂，看着画面挪纸，我等你。")
             time.sleep(0.3)
+
+    def _check_place(self) -> None:
+        """Every cell in view and within reach? Else say which way to slide the paper, and how far."""
+        sheet = self.sheet
+        board = np.array(self._board_on_sheet(sheet))
+        middle = board.mean(axis=0)
+        step = sheet._ground(*middle)
+        slope = np.stack([sheet._ground(*(middle + d)) - step for d in ((1, 0), (0, 1))], axis=1)
+        out = np.linalg.solve(slope, step)
+        out /= np.linalg.norm(out)  # on the sheet, straight away from the arm
+        to_picture = np.linalg.inv(_homography(self.image, sheet.outline()))
+        hidden = cv2.convexHull(np.float32(GRIPPER))
+
+        def in_view(at) -> bool:
+            spots = [(u, v) for u in np.linspace(0, 1, 13) for v in np.linspace(0, 1, 13)]
+            seen = _through(to_picture, _through(_homography(UNIT, at.tolist()), spots))
+            return all(cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in seen)
+
+        def in_reach(at) -> bool:
+            try:
+                self._plan(sheet, at.tolist(), GRID[:4])
+                return True
+            except RobotError:
+                return False
+
+        if not in_view(board):
+            for far in range(10, 80, 5):
+                if in_view(board + out * far):
+                    raise RobotError(f"棋盘被夹爪挡住了一点，往远离机械臂的方向挪大约 {math.ceil(far / 10)} 厘米。")
+            raise RobotError("棋盘被夹爪挡住了，往远离机械臂的方向挪一点。")
+        if not in_reach(board):
+            for near in range(5, 80, 5):
+                if in_reach(board - out * near):
+                    raise RobotError(f"最远的格子够不到，往机械臂这边挪大约 {math.ceil(near / 10)} 厘米。")
+            raise RobotError("有的格子够不到，把棋盘挪到画面正中间一点。")
 
     def _read(self) -> list[float]:
         sheet = self.sheet
@@ -789,7 +868,6 @@ class TicTacToe:
             raise RobotError("夹爪里没有笔，请先放好笔。")
         self._to_look()
         time.sleep(self.settle_s)
-        viewing = self.arm.positions()
         trace: list[tuple[np.ndarray, np.ndarray]] = []  # pen tip (commanded, real), mm
 
         def watch(command, real) -> None:
@@ -797,22 +875,8 @@ class TicTacToe:
 
         # In one go: a new motion starts from where the sagging arm really is, lower.
         self._play(frames + self._rise(frames[-1]), watch)
-        self._back_to(viewing)
+        self._to_look()
         self.pressed = pressed_mm(trace) if len(lines) == 1 else None
-
-    def _back_to(self, viewing: dict[str, float]) -> None:
-        """Return to the viewing pose and make sure of it: a servo that gave up
-        under load stays down until it gets a fresh start from where it is."""
-        off: dict[str, float] = {}
-        for _ in range(3):
-            self._to_look()
-            time.sleep(self.settle_s)
-            now = self.arm.positions()
-            off = {j: round(self.arm.to_degrees(j, now[j] - viewing[j]), 1) for j in JOINTS if j != "gripper"}
-            if max(abs(v) for v in off.values()) <= BACK_DEG:
-                return
-            LOGGER.warning("Not back at the viewing pose, off by %s degrees", off)
-        raise RobotError("手臂没能抬回看棋盘的位置，请检查供电，或者先停下看看有没有卡住。")
 
     def _ease_off(self) -> float:
         """Raise the pen if the paper pushed the arm up; never lowers it."""
@@ -891,7 +955,10 @@ class TicTacToe:
         time.sleep(HANDS_OFF_S)
         self.seen_board = None  # a new sheet, wherever it lies
         self.paper = self._look_for_board(note)
-        there = new_marks([0.0] * 9, self.paper, self.board)
+        there = [i for i, ink_seen in enumerate(self.paper) if ink_seen > FIRST_INK]
+        LOGGER.info("Ink in the cells of the new board: %s", np.round(self.paper, 3).tolist())
+        if there and me_first:
+            return f"你让我先下，可是我在第 {there[0] // 3 + 1} 行第 {there[0] % 3 + 1} 列看到有记号。换一张空棋盘，或者说“我先下，画好了”。"
         if len(there) > 1:
             return "棋盘上已经有好几个记号了，请换一张空棋盘，再说“下井字棋”。"
         self.playing = True
@@ -908,7 +975,7 @@ class TicTacToe:
         if not self.playing:
             return self.start(False, note)  # they drew first and only then spoke up
         note("我看看你下在哪")
-        seen = self._look()
+        seen = self._look_for_board(note, first=False)
         fresh = new_marks(self.paper, seen, self.board)
         if not fresh:
             return "我没看到新画的圈，画大一点、粗一点，再说“我下好了”。"
@@ -933,8 +1000,10 @@ class TicTacToe:
         cell = best_move(self.board)
         note("轮到我了，手先离开")
         time.sleep(HANDS_OFF_S)
+        self._read()  # where the board lies now, after the hand has gone
         before = self._photo()
-        place = _homography(UNIT, self._board_on_sheet(self.sheet))
+        was = np.array(self._board_on_sheet(self.sheet))
+        place = _homography(UNIT, was.tolist())
         wanted = _through(place, [centre(cell)])[0].tolist()
         cell_mm = math.dist(*_through(place, [centre(0), centre(1)]))
         try:
@@ -945,15 +1014,28 @@ class TicTacToe:
         self.board[cell] = "X"
         self._ease_off()
         try:
-            miss = self._learn(before, wanted)
+            seen = self._read()
         except RobotError:
-            self.playing = False
-            raise
+            if self.arm.stopped:
+                raise
+            return self._result() or "我下好了，可是现在看不全棋盘。你接着画，画好说“我下好了”，我再找一遍。"
+        moved = float(np.linalg.norm(np.array(self._board_on_sheet(self.sheet)) - was, axis=1).mean())
+        LOGGER.info("The board lies %.1f mm from where it was before the stroke", moved)
+        drawn = seen[cell] - self.paper[cell] > INK_ADDED
+        if moved > PAPER_MOVED_MM:  # says nothing about the pen: nothing to learn from it
+            if not drawn:
+                self.playing = False
+                return "画的时候纸动了，叉没落在格子里。请把纸贴住，换一张空棋盘，我们重新来。"
+            miss = None
+        else:
+            try:
+                miss = self._learn(before, wanted)
+            except RobotError:
+                self.playing = False
+                raise
         if miss is not None and miss > cell_mm / 2:
             self.playing = False
             return f"我的叉画偏了 {miss:.0f} 毫米，已经自己改过来了。换一张空棋盘，我们重新来。"
-        seen = self._read()
-        drawn = seen[cell] - self.paper[cell] > INK_ADDED
         self.paper = seen
         ended = self._result()
         faint = "" if drawn else "我这一笔好像没画清楚，麻烦你帮我描一下。"
