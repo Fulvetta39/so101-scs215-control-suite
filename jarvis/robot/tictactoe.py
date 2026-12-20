@@ -33,6 +33,8 @@ STROKE_MM_S = 20.0
 TOUCH_MM_S = 15.0
 TRAVEL_MM_S = 80.0
 ENTRY_MM = 10.0  # the last stretch down is a slope, already moving along the stroke
+ENTRY_LEAD_MM = 6.0  # sideways travel on that slope; drawn too if the paper is met early
+END_EXTRA_MM = 3.0  # the pen stops short of the end of a cross's stroke by about this much
 SETTLE_S = 0.5  # hover before going down: the servos trail the command by a good few mm
 START_CLEARANCE_MM = 5.0
 MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 60.0
@@ -246,7 +248,8 @@ class Sheet:
         angle = math.atan2(home[1], home[0])
         for lean in (CROSS_LEAN, -CROSS_LEAN):
             dx, dy = half * math.cos(angle + lean), half * math.sin(angle + lean)
-            yield [[x - dx, y - dy], [x + dx, y + dy]]
+            more = 1 + END_EXTRA_MM / half
+            yield [[x - dx, y - dy], [x + dx * more, y + dy * more]]
 
     def strokes(self, board, lines, trim_mm: float) -> list[dict[str, float]]:
         """Frames that hover in, draw each mark, and hover out.
@@ -278,7 +281,7 @@ class Sheet:
 
         for ends in segments:
             (x0, y0), (x1, y1) = sorted(ends, key=self._reach, reverse=True)
-            back = ENTRY_MM / max(math.dist((x0, y0), (x1, y1)), 1e-6)
+            back = ENTRY_LEAD_MM / max(math.dist((x0, y0), (x1, y1)), 1e-6)
             xe, ye = x0 + (x0 - x1) * back, y0 + (y0 - y1) * back
             self.pose(x0, y0, trim_mm)  # the mark itself must lie on the sheet
             go((xe, ye, up), TRAVEL_MM_S)
@@ -486,7 +489,7 @@ def find_new_mark(before: np.ndarray, after: np.ndarray, to_sheet: np.ndarray, w
 def pressed_mm(trace) -> float | None:
     """How far the paper held the pen tip above where it was sent, in mm.
 
-    Compared with the hover just above, where the arm only sags.
+    Compared with the hover well above, where the arm only sags.
     """
     if not trace:
         return None
@@ -494,7 +497,7 @@ def pressed_mm(trace) -> float | None:
     real = np.array([b for _, b in trace])
     height = sent[:, 2] - sent[:, 2].min()
     lag = real - sent
-    down, hover = height < 1.5, np.abs(height - ENTRY_MM) < 1.5
+    down, hover = height < 1.5, np.abs(height - LIFT_MM) < 1.5  # any lower it may touch already
     if down.sum() < 3 or hover.sum() < 3:
         return None
     pressed = float(np.median(lag[down, 2]) - np.median(lag[hover, 2]))
