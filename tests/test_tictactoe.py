@@ -289,6 +289,34 @@ def test_draws_on_the_mock_arm_with_the_pen_held(game, monkeypatch) -> None:
     assert all(final[j] == pytest.approx(game.look[j], abs=0.01) for j in JOINTS if j != "gripper")
 
 
+@pytest.mark.parametrize("cell", range(9))
+def test_the_pen_only_rises_on_the_way_back(game, monkeypatch, cell) -> None:
+    calibrate(game, monkeypatch)
+    units = game.arm.to_units
+    high = game.sheet.pose(95, 60, 60.0)
+    # As on the real arm: the upper arm far back, the forearm down.
+    game.look = {**high, "shoulder_lift": high["shoulder_lift"] - units("shoulder_lift", 95),
+                 "elbow_flex": high["elbow_flex"] + units("elbow_flex", 60)}
+    game.seen_board = find_board(game.seen(), TO_SHEET)
+    frames = game._plan(game.sheet, game._board_on_sheet(game.sheet), ttt.cross(cell))
+    height = lambda pose: game.sheet.geometry.tip(pose)[2] * 1000
+    way = game._rise(frames[-1])
+    assert min(map(height, way)) >= height(frames[-1]) - 0.5
+    assert way[0] == pytest.approx(frames[-1]) and way[-1] == pytest.approx(game.look)
+    steps = [abs(game.arm.to_degrees(j, b[j] - a[j])) * ttt.RATE_HZ for a, b in zip(way, way[1:]) for j in JOINTS]
+    assert max(steps) < 60  # playback allows 80
+
+
+def test_drawing_and_rising_are_one_motion(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    plays, play = [], game._play
+    monkeypatch.setattr(game, "_play", lambda frames, watch=None: (plays.append((frames, watch)), play(frames, watch)))
+    game.seen_board = find_board(game.seen(), TO_SHEET)
+    game.draw(ttt.cross(4))
+    drawing = next(frames for frames, watch in plays if watch is not None)
+    assert drawing[-1] == pytest.approx(game.look)
+
+
 def drawn_cell(game, cell: int) -> int:
     """Which cell of the paper (in the test's own numbering) a board cell is."""
     on_table = ttt._through(TO_SHEET, game.seen_board).tolist()
@@ -525,10 +553,10 @@ def test_the_arm_tries_again_when_it_is_not_back_at_the_viewing_pose(game, monke
     monkeypatch.setattr(game, "_play", lambda frames, watch=None: plays.append(frames))
     viewing = dict(game.look)
     drooping = {**viewing, "elbow_flex": viewing["elbow_flex"] + 15}
-    seen = iter([drooping, viewing])
+    seen = iter([drooping, drooping, drooping, viewing])  # before and after each try
     monkeypatch.setattr(game.arm, "positions", lambda: next(seen))
     game._back_to(viewing)
-    assert len(plays) == 2
+    assert len(plays) == 2 and plays[1][0] == pytest.approx(drooping)
     monkeypatch.setattr(game.arm, "positions", lambda: drooping)
     with pytest.raises(RobotError, match="抬回"):
         game._back_to(viewing)

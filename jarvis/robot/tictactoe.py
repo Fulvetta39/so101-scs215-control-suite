@@ -51,6 +51,8 @@ DESK_SPREAD = 0.01  # m; the sheet lies on the desk the arm stands on
 BOARD_MM = (50.0, 160.0)  # side of a board that can be read and drawn on
 OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
 PRESS_MM = 1.5  # how far the arm may be pushed up by the paper while drawing
+RISE_DEG_S = 30.0  # on the way back to the viewing pose
+FOREARM_LATE = 0.35  # share of that way during which only the upper arm moves
 BACK_DEG = 4.0  # how exactly the arm has to return to the viewing pose
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
@@ -661,6 +663,27 @@ class TicTacToe:
 
     # Motion
 
+    def _rise(self, start: dict[str, float]) -> list[dict[str, float]]:
+        """Frames from a pose to the viewing pose on which the pen only goes up.
+
+        The forearm has to come down while the upper arm goes up. With all joints
+        at the same speed the pen sank from 25 to 7 mm above the paper first, and
+        with the arm's sag it dug in. So the upper arm leads.
+        """
+        turn = {j: self.look[j] - start[j] for j in JOINTS}
+        degrees = max(abs(self.arm.to_degrees(j, d)) for j, d in turn.items())
+        steps = max(1, math.ceil(degrees / RISE_DEG_S * RATE_HZ))
+        late = FOREARM_LATE if turn["shoulder_lift"] < 0 else 0.0  # minus = up
+        frames = []
+        for i in range(steps + 1):
+            lead = i / steps
+            rest = max(0.0, (lead - late) / (1 - late))
+            frames.append({j: start[j] + d * (lead if j == "shoulder_lift" else rest) for j, d in turn.items()})
+        return frames
+
+    def _to_look(self) -> None:
+        self._play(self._rise(self.arm.positions()))
+
     def _play(self, frames: list[dict[str, float]], watch=None) -> None:
         if self.arm.stopped:
             raise RobotError("已经停下了。")
@@ -668,7 +691,7 @@ class TicTacToe:
 
     def _look(self) -> list[float]:
         """Go to the viewing pose, find the board again, read the ink in its cells."""
-        self._play([self.look, self.look])
+        self._to_look()
         time.sleep(self.settle_s)
         return self._read()
 
@@ -735,7 +758,7 @@ class TicTacToe:
         frames = self._plan(sheet, board or self._board_on_sheet(sheet), lines, extra_mm)
         if self.arm.grip_goal is None and not self.arm.grip()["held"]:
             raise RobotError("夹爪里没有笔，请先放好笔。")
-        self._play([self.look, self.look])
+        self._to_look()
         time.sleep(self.settle_s)
         viewing = self.arm.positions()
         trace: list[tuple[np.ndarray, np.ndarray]] = []  # pen tip (commanded, real), mm
@@ -743,7 +766,8 @@ class TicTacToe:
         def watch(command, real) -> None:
             trace.append(tuple(sheet.geometry.tip(p)[:3] * 1000.0 for p in (command, real)))
 
-        self._play(frames, watch)
+        # In one go: a new motion starts from where the sagging arm really is, lower.
+        self._play(frames + self._rise(frames[-1]), watch)
         self._back_to(viewing)
         self.pressed = pressed_mm(trace) if len(lines) == 1 else None
 
@@ -752,7 +776,7 @@ class TicTacToe:
         under load stays down until it gets a fresh start from where it is."""
         off: dict[str, float] = {}
         for _ in range(3):
-            self._play([self.look, self.look])
+            self._to_look()
             time.sleep(self.settle_s)
             now = self.arm.positions()
             off = {j: round(self.arm.to_degrees(j, now[j] - viewing[j]), 1) for j in JOINTS if j != "gripper"}
@@ -804,7 +828,7 @@ class TicTacToe:
         self._require_ready()
         note("我试画一个叉，手先离开")
         time.sleep(HANDS_OFF_S)
-        self._play([self.look, self.look])
+        self._to_look()
         time.sleep(self.settle_s)
         before = self._photo()
         spot = self._free_spot(before)
