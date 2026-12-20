@@ -39,6 +39,9 @@ CROSS_LEAN = math.radians(40)  # between a stroke of an X and the line to the ar
 HANDS_OFF_S = 1.5
 INK_ADDED = 0.015  # share of a cell's middle that must turn dark to be a new mark
 CELL_PX = 100
+# Measured on the real camera 2026-12-20: a thin pen line is 0.55-0.82 of the
+# paper's brightness, blank paper never below 0.97.
+DARK = 0.9
 SHEET_MM = (100.0, 330.0)  # sides of a sheet that makes sense as a play area
 DESK_SPREAD = 0.01  # m; the sheet lies on the desk the arm stands on
 BOARD_MM = (50.0, 160.0)  # side of a board that can be read and drawn on
@@ -301,7 +304,7 @@ def _dark(grey: np.ndarray, corners_px) -> np.ndarray:
         grey, _homography([[x * w, y * h] for x, y in corners_px], [[0, 0], [n, 0], [n, n], [0, n]]), (n, n)
     )
     paper = cv2.medianBlur(flat, 51).astype(np.float32)  # paper brightness, shadows included
-    return flat < 0.82 * paper
+    return flat < DARK * paper
 
 
 def ink(jpeg: bytes, corners_px) -> list[float]:

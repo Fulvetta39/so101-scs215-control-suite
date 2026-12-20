@@ -113,7 +113,7 @@ def test_pen_stays_lifted_between_strokes_and_never_goes_below_the_set_height() 
     assert heights[0] == pytest.approx(27.0, abs=0.3) and heights[-1] == pytest.approx(27.0, abs=0.3)
 
 
-def paper(circles=(), crosses=(), board=None, shadow=True, whiskers=0) -> bytes:
+def paper(circles=(), crosses=(), board=None, shadow=True, whiskers=0, fade=1.0) -> bytes:
     """What the camera sees: paper on a brown desk with a hand-drawn framed board
     somewhere on it, hand-drawn marks, uneven light."""
     n = 600
@@ -131,6 +131,7 @@ def paper(circles=(), crosses=(), board=None, shadow=True, whiskers=0) -> bytes:
         x, y = a + cell % 3 * 200, a + cell // 3 * 200
         cv2.line(flat, (x + 45, y + 45), (x + 155, y + 155), 70, 4)
         cv2.line(flat, (x + 155, y + 45), (x + 45, y + 155), 70, 4)
+    flat = (225 - (225.0 - flat) * fade).astype(np.uint8)  # a thin pen, a soft lens
     to_image = np.linalg.inv(TO_SHEET)
     scale = np.float64([800, 480])
     place = ttt._homography([[a, a], [b, a], [b, b], [a, b]], (ttt._through(to_image, board or board_at()) * scale).tolist())
@@ -174,6 +175,14 @@ def test_cells_keep_their_numbers_when_the_paper_moves() -> None:
     after = ttt.same_order(find_board(paper([0], board=board_at(160, 110, 100, 25)), TO_SHEET), before)
     was = int(np.argmax(ink(paper([0], board=board_at(130, 100, 100, 5)), before)))
     assert int(np.argmax(ink(paper([0], board=board_at(160, 110, 100, 25)), after))) == was
+
+
+def test_thin_faint_lines_are_seen() -> None:
+    corners = find_board(paper(fade=0.28), TO_SHEET)
+    assert corners is not None
+    before = ink(paper(fade=0.28), corners)
+    assert max(before) < ttt.INK_ADDED / 2
+    assert len(new_marks(before, ink(paper([4], fade=0.28), corners), [""] * 9)) == 1
 
 
 def test_no_board_means_none_not_a_guess() -> None:
