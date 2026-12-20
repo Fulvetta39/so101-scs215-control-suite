@@ -41,7 +41,7 @@ def test_grip_squeezes_past_contact_but_never_stalls_shut(arm) -> None:
 
 def test_thin_pen_counts_as_held(arm) -> None:
     pinch(arm, 4.0)
-    assert arm.grip()["held"] and arm.grip_goal == 0.0
+    assert arm.grip()["held"] and arm.grip_goal == pytest.approx(2.0)  # half the push, not shut
 
 
 def test_empty_gripper_says_so(arm) -> None:

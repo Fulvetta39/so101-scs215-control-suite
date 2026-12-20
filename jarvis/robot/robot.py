@@ -870,7 +870,7 @@ class ArmController:
                     raise RobotError("夹爪运动已由停止中断。")
                 if command <= 0.0:
                     if present >= self.GRIP_THIN:
-                        break  # a thin thing, like a pen: goal 0 is the squeeze
+                        break  # a thin thing, like a pen
                     self.grip_goal = None
                     return {"ok": True, "held": False, "message": "夹爪合上了，没夹到东西。"}
                 command = max(0.0, command - self.GRIP_STEP, present - self.GRIP_SQUEEZE)
@@ -878,7 +878,9 @@ class ArmController:
                 time.sleep(0.08)
                 present = self.backend.get_positions()["gripper"]
                 touching = touching + 1 if present - command >= self.GRIP_LAG else 0
-            self.grip_goal = max(0.0, present - self.GRIP_SQUEEZE)
+            # A pen (jaws nearly shut) gets half the push: a rubber band holds it too,
+            # and a straining gripper takes current the moving arm needs.
+            self.grip_goal = max(present / 2, present - self.GRIP_SQUEEZE)
             self.backend.send_positions({"gripper": self.grip_goal})
             LOGGER.info("Grip: touching at %.1f, goal %.1f", present, self.grip_goal)
             return {"ok": True, "held": True, "message": "夹紧了。"}
