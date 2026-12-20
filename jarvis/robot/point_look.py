@@ -20,17 +20,20 @@ from .see_act import CLEAR_VIEW_Y, FLEX_DEG_PER_HEIGHT, PAN_DEG_PER_WIDTH, _imag
 
 LOGGER = logging.getLogger(__name__)
 
-STOPS_DEG = (15.0, 35.0, 55.0)  # along the finger, from its tip
+STOPS_DEG = (15.0, 35.0, 55.0, 75.0)  # along the finger, from its tip
 UNCOVER_DEG = 10.0  # looking this much lower lifts things from behind the gripper
 MAX_AIMS = 2
+OFF_LINE_DEG = 15.0  # further from the finger's line than this is something else
+NEAR_LINE_DEG = 6.0  # this close, one sighting is enough
 NO_FINGER = "我没看清你的手指。把手伸到画面里，食指伸直，再说一次。"
 
 SYSTEM = """你是机械臂“小贾”的眼睛。用户用手指指着一个东西。图片是腕部摄像头顺着手指转过去之后的画面，红色箭头线是程序画的，表示手指所指的方向，真实世界里没有这条线。调用 report 报告。
 - 用户指的是红线穿过的、或离红线最近的那个东西，通常是沿箭头方向遇到的第一个。不要挑离红线远的东西，哪怕它更显眼。
 - 画面最下边中间（大约 x 250～720、y 750 以下）有两块白色圆头、带深色边的东西，那是你自己的夹爪，可能还夹着笔、绑着橡皮筋，会挡住一部分桌面。它永远不是答案，answer 里也不要提它。红线上除了它没有别的东西，就是 seen=false、covered=true。用户的手和胳膊也不是答案。
 - 东西被夹爪挡住一部分、只露出一点，也算看到：seen=true、covered=true，x、y 给露出部分的位置，能认出多少说多少。
+- 用户问桌上有什么时，只算机械臂所在的这张桌子，也就是夹爪下方、离镜头近的台面。床、床单、被子、椅子、地板、柜子和上面的东西都不算，画面里只有这些就是 seen=false。
 - 只有桌面、没有东西，或完全看不到，才是 seen=false；如果红线正好通到夹爪后面，covered=true。
-- answer 用“你”称呼用户，一两句简体中文口语，回答用户的问题。看不清就说看不清，不要编。"""
+- answer 用“你”称呼用户，一两句简体中文口语，回答用户的问题。用户看不到红线，answer 里不要提红线。看不清就说看不清，不要编。"""
 
 REPORT = {
     "type": "function",
@@ -76,7 +79,7 @@ class PointLook:
         """The answer, or None when stopped."""
         for number, degrees in enumerate(STOPS_DEG):
             x, y = self.spot(degrees)
-            if not self._turn((x - 0.5) * PAN_DEG_PER_WIDTH, (y - CLEAR_VIEW_Y) * FLEX_DEG_PER_HEIGHT) and number:
+            if not self._turn((x - 0.5) * PAN_DEG_PER_WIDTH, (y - CLEAR_VIEW_Y) * FLEX_DEG_PER_HEIGHT, 5.0) and number:
                 break  # as far as the arm goes
             seen = self._look(task)
             if seen and not seen["seen"] and seen["covered"]:
@@ -85,10 +88,24 @@ class PointLook:
             if seen is None:
                 return None
             if seen["seen"]:
-                return self._centre(task, seen)
+                answer = self._centre(task, seen)
+                if answer or self.loop.stopped():
+                    return answer
         return "我顺着你指的方向看了，没看到什么东西。你可以靠近一点再指一下。"
 
+    def _off_line(self, seen: dict) -> float:
+        """Degrees between a reported position and the finger's line."""
+        try:
+            x, y = float(seen["x"]) / 1000, float(seen["y"]) / 1000
+        except (KeyError, TypeError, ValueError):
+            return 0.0  # no position given: believe the answer
+        tip = self.spot(0.0)
+        right, down = (x - tip[0]) * PAN_DEG_PER_WIDTH, (y - tip[1]) * FLEX_DEG_PER_HEIGHT
+        return abs(right * self.along[1] - down * self.along[0])
+
     def _centre(self, task: str, seen: dict) -> str | None:
+        """The answer once it is in clear view; None if it was a mistake (or stopped)."""
+        sure = self._off_line(seen) <= NEAR_LINE_DEG
         for _ in range(MAX_AIMS):
             offsets, _note = aim_offsets(seen, CLEAR_VIEW_Y) if "x" in seen and "y" in seen else ({}, "")
             if not offsets or not self._turn(offsets.get("shoulder_pan", 0.0), offsets.get("wrist_flex", 0.0)):
@@ -97,19 +114,21 @@ class PointLook:
             if again is None:
                 return None
             if not again["seen"]:
+                if not sure:
+                    return None  # off to the side and gone at a second look: go on along the line
                 break  # it was there a moment ago: keep the first answer, do not wander off
             seen = again
         return seen["answer"] or "我看到了，但认不出是什么。"
 
-    def _turn(self, pan: float, flex: float) -> bool:
-        """False if the arm did not really move."""
+    def _turn(self, pan: float, flex: float, least: float = 1.0) -> bool:
+        """False if the arm moved less than `least` degrees."""
         offsets = {j: v for j, v in (("shoulder_pan", pan), ("wrist_flex", flex)) if abs(v) >= 1.0}
         if not offsets or self.loop.stopped():
             return False
         before = self.turned()
         self.loop.move(offsets)
         time.sleep(self.loop.settle_s)
-        return math.dist(before, self.turned()) >= 1.0
+        return math.dist(before, self.turned()) >= least
 
     def _look(self, task: str) -> dict | None:
         if self.loop.stopped():
@@ -135,10 +154,12 @@ class PointLook:
             result = json.loads(calls[0].function.arguments) if calls else {}
         except json.JSONDecodeError:
             result = {}
-        LOGGER.info("point look: %s", {k: result.get(k) for k in ("seen", "covered", "x", "y")})
+        off, turned = self._off_line(result), self.turned()
+        LOGGER.info("point look after turning %.0f, %.0f: %s, %.0f degrees off the line", *turned,
+                    {k: result.get(k) for k in ("seen", "covered", "x", "y")}, off)
         return {
             **result,
-            "seen": result.get("seen") is True,
+            "seen": result.get("seen") is True and off <= OFF_LINE_DEG,
             "covered": result.get("covered") is True,
             "answer": str(result.get("answer") or "").strip(),
         }

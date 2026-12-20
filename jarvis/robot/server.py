@@ -23,6 +23,7 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
+from .gaze import Gaze
 from .face_follow import STAY_AFTER_MOTION_S, FaceFollower, face_visible, search_for_face
 from .find import ObjectFinder
 from .see_act import SeeActLoop, directions_to_joints
@@ -414,16 +415,16 @@ STAYS_THERE = ("move", "move_gripper", "turn_servo", "go_home", "see_and_act", "
 
 
 def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
-    commands = runtime.commands
+    commands, gaze = runtime.commands, Gaze(runtime.arm)
 
     def move(offsets: dict) -> None:
         if commands.home is None:
             commands.home = runtime.arm.positions()
-        commands.move_and_wait(offsets)
+        commands.move_and_wait(gaze.split(offsets))
 
     def view_angles() -> tuple[float, float]:
         now = runtime.arm.positions()
-        return tuple(runtime.arm.to_degrees(j, now[j]) for j in ("shoulder_pan", "wrist_flex"))
+        return runtime.arm.to_degrees("shoulder_pan", now["shoulder_pan"]), gaze.pitch(now)
 
     return SeeActLoop(
         runtime.voice.client,
@@ -439,13 +440,17 @@ def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
 
 def make_finder(runtime: "Runtime", llm) -> ObjectFinder:
     arm = runtime.arm
-    joints = ("shoulder_pan", "wrist_flex")
+    gaze = Gaze(arm)  # only to read the angle; loop.move shares the turn out
 
     def angles() -> dict[str, float]:
         """Degrees from the saved face_home pose (straight ahead, at the person)."""
         now = arm.positions()
         anchor = arm.poses.load().get("face_home") or {}
-        return {j: arm.to_degrees(j, now[j] - anchor.get(j, 0.0)) for j in joints}
+        home = {j: anchor.get(j, 0.0) for j in now}
+        return {
+            "shoulder_pan": arm.to_degrees("shoulder_pan", now["shoulder_pan"] - home["shoulder_pan"]),
+            "wrist_flex": gaze.pitch(now) - gaze.pitch(home),
+        }
 
     loop = runtime.see_act
     return ObjectFinder(

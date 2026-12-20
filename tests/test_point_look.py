@@ -7,8 +7,10 @@ import cv2
 import numpy as np
 import pytest
 
+from jarvis.robot.gaze import TIP_MIN_M, Gaze
 from jarvis.robot.point_look import NO_FINGER, draw_line
 from jarvis.robot.see_act import CLEAR_VIEW_Y, FLEX_DEG_PER_HEIGHT, PAN_DEG_PER_WIDTH, SeeActLoop
+from jarvis.robot.tictactoe import Geometry
 
 TASK = "我指的方向桌上有什么"
 
@@ -70,7 +72,7 @@ def test_finds_what_the_finger_points_at_near_or_far_and_puts_it_clear_of_the_gr
 def test_nothing_there_is_said_after_a_few_looks_along_the_line_only() -> None:
     desk = Desk(None)
     assert "没看到什么" in desk.loop(DOWN).run(TASK)
-    assert 2 <= len(desk.views) <= 4
+    assert 2 <= len(desk.views) <= 5
     assert max(abs(pan) for pan, _ in desk.views) < 20  # never off to the side
     desk = Desk(None, limit=20.0)  # the wrist reaches its limit: no looking at the same place again and again
     desk.loop(DOWN).run(TASK)
@@ -78,7 +80,7 @@ def test_nothing_there_is_said_after_a_few_looks_along_the_line_only() -> None:
 
 
 def test_losing_sight_once_does_not_send_it_elsewhere() -> None:
-    desk = Desk(on_line(DOWN, 30, aside=8), loses_it_after=1)
+    desk = Desk(on_line(DOWN, 30, aside=4), loses_it_after=1)
     assert desk.loop(DOWN).run(TASK) == "你指的是一个杯子。"
     assert len(desk.views) <= 3
 
@@ -97,3 +99,57 @@ def test_the_line_is_drawn_where_the_finger_points() -> None:
     red = np.argwhere(image[..., 2] - image[..., 0] > 80)
     assert len(red) > 200 and np.abs(red[:, 1] - 200).max() < 15
     assert draw_line(b"", (0, 0), (1, 1)) == b""
+
+
+def test_something_beside_the_line_that_vanishes_is_not_the_answer() -> None:
+    # 2026-12-20: a thing on the bed, 9 degrees off and gone at the second look, was reported.
+    desk = Desk(on_line(DOWN, 12, aside=9), loses_it_after=1)
+    assert "没看到什么" in desk.loop(DOWN).run(TASK)
+    desk = Desk(on_line(DOWN, 30, aside=20))
+    assert "没看到什么" in desk.loop(DOWN).run(TASK)
+
+
+UNITS = {"shoulder_pan": 0.95, "shoulder_lift": 1.2, "elbow_flex": 1.32, "wrist_flex": 1.09, "wrist_roll": 1.15, "gripper": 1.75}
+FACE_HOME = {"shoulder_pan": 0.0, "shoulder_lift": -99.0, "elbow_flex": 9.1, "wrist_flex": 62.0, "wrist_roll": -81.0, "gripper": 6.0}
+
+
+class Arm:
+    def __init__(self):
+        self.pose = dict(FACE_HOME)
+        self.settings = SimpleNamespace(joint_limits={j: (-100.0, 100.0) for j in UNITS})
+
+    def positions(self):
+        return dict(self.pose)
+
+    def to_degrees(self, joint, units):
+        return units / UNITS[joint]
+
+    def to_units(self, joint, degrees):
+        return degrees * UNITS[joint]
+
+    def go(self, offsets):
+        for joint, deg in offsets.items():
+            self.pose[joint] = max(-100.0, min(100.0, self.pose[joint] + deg * UNITS[joint]))
+
+
+def test_the_elbow_helps_to_look_down_at_the_desk_and_comes_back() -> None:
+    arm = Arm()
+    gaze, shape = Gaze(arm), Geometry(arm.to_degrees)
+    start = gaze.pitch(arm.pose)
+    assert gaze.split({"shoulder_pan": 10, "wrist_flex": 20}) == {"shoulder_pan": 10, "wrist_flex": 20}  # the wrist can
+    for _ in range(4):
+        arm.go(gaze.split({"wrist_flex": 15.0}))
+    assert gaze.pitch(arm.pose) - start == pytest.approx(60, abs=0.5)  # the wrist alone stops at 35
+    for _ in range(6):
+        arm.go(gaze.split({"wrist_flex": 15.0}))
+        assert shape.tip(arm.pose)[2] >= TIP_MIN_M
+    arm.go(gaze.split({"wrist_flex": start - gaze.pitch(arm.pose)}))
+    assert arm.pose == pytest.approx(FACE_HOME, abs=0.01)
+
+
+def test_an_elbow_someone_else_moved_is_left_alone() -> None:
+    arm = Arm()
+    gaze = Gaze(arm)
+    arm.go(gaze.split({"wrist_flex": 50.0}))
+    arm.pose["elbow_flex"] = 80.0
+    assert gaze.split({"wrist_flex": -20.0}) == {"wrist_flex": -20.0}
