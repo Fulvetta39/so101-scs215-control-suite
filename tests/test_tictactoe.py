@@ -289,6 +289,31 @@ def test_draws_on_the_mock_arm_with_the_pen_held(game, monkeypatch) -> None:
     assert all(final[j] == pytest.approx(game.look[j], abs=0.01) for j in JOINTS if j != "gripper")
 
 
+def test_waits_while_the_board_is_slid_into_view(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    good, blank, notes = game.seen, cv2.imencode(".jpg", np.full((480, 800), 190, np.uint8))[1].tobytes(), []
+    game.seen = lambda: blank
+
+    def note(text) -> None:
+        notes.append(text)
+        if "挪纸" in text:
+            game.seen = good
+
+    assert "该你" in game.start(False, note) or game.playing
+    assert sum("挪纸" in n for n in notes) == 1 and any("看到棋盘了" in n for n in notes)
+
+
+def test_gives_up_waiting_for_a_board(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(ttt, "PLACE_BOARD_S", 0.5)
+    game.seen = lambda: cv2.imencode(".jpg", np.full((480, 800), 190, np.uint8))[1].tobytes()
+    with pytest.raises(RobotError, match="没找到棋盘"):
+        game.start(False, lambda _t: None)
+    assert not game.playing
+
+
 @pytest.mark.parametrize("cell", range(9))
 def test_the_pen_only_rises_on_the_way_back(game, monkeypatch, cell) -> None:
     calibrate(game, monkeypatch)

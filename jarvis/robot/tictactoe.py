@@ -53,6 +53,7 @@ OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
 PRESS_MM = 1.5  # how far the arm may be pushed up by the paper while drawing
 RISE_DEG_S = 30.0  # on the way back to the viewing pose
 FOREARM_LATE = 0.35  # share of that way during which only the upper arm moves
+PLACE_BOARD_S = 40.0  # time to slide a badly placed board into view
 BACK_DEG = 4.0  # how exactly the arm has to return to the viewing pose
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
@@ -695,6 +696,34 @@ class TicTacToe:
         time.sleep(self.settle_s)
         return self._read()
 
+    def _look_for_board(self, note) -> list[float]:
+        """The first look at a new sheet: waits while the person slides it into place.
+
+        The arm must look from its calibrated pose, so it is the paper that moves.
+        """
+        self._to_look()
+        time.sleep(self.settle_s)
+        until, told = time.monotonic() + PLACE_BOARD_S, ""
+        while True:
+            try:
+                ink_seen = self._read()
+                sheet = self.sheet
+                self._plan(sheet, self._board_on_sheet(sheet), GRID[:4])  # every cell within reach?
+                if not told:
+                    return ink_seen
+                note("看到棋盘了，手先离开")
+                time.sleep(HANDS_OFF_S)
+                told, self.seen_board = "", None  # once more, without the hand
+                continue
+            except RobotError as exc:
+                if self.arm.stopped or time.monotonic() > until:
+                    raise
+                if str(exc) != told:
+                    told = str(exc)
+                    note(f"{told}别动手臂，看着画面挪纸，让整个棋盘露在夹爪上方，我等你。")
+                self.seen_board = None
+            time.sleep(0.3)
+
     def _read(self) -> list[float]:
         sheet = self.sheet
         to_sheet = _homography(self.image, sheet.outline())
@@ -861,9 +890,7 @@ class TicTacToe:
         note("我先看看棋盘，手先离开")
         time.sleep(HANDS_OFF_S)
         self.seen_board = None  # a new sheet, wherever it lies
-        self.paper = self._look()
-        sheet = self.sheet
-        self._plan(sheet, self._board_on_sheet(sheet), GRID[:4])  # every cell within reach?
+        self.paper = self._look_for_board(note)
         there = new_marks([0.0] * 9, self.paper, self.board)
         if len(there) > 1:
             return "棋盘上已经有好几个记号了，请换一张空棋盘，再说“下井字棋”。"
