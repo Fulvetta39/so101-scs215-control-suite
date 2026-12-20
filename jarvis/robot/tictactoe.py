@@ -461,15 +461,24 @@ def find_new_mark(before: np.ndarray, after: np.ndarray, to_sheet: np.ndarray, w
     new = cv2.warpAffine(new.astype(np.uint8), np.float32([[1, 0, -dx], [0, 1, -dy]]), new.shape[::-1]) > 0
     fresh = new & ~(cv2.dilate(old.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0)
     count, label = cv2.connectedComponents(cv2.dilate(fresh.astype(np.uint8), np.ones((13, 13), np.uint8)))
+    pieces = [_lines_on_sheet(fresh & (label == k), to_sheet) for k in range(1, count)]
+    pieces = sorted((s for s in pieces if len(s) > 15), key=len, reverse=True)
     best, most = None, 40  # pixels; less is noise
-    for k in range(1, count):
-        spots = _lines_on_sheet(fresh & (label == k), to_sheet)
-        if len(spots) <= most:
-            continue
-        low, high = spots.min(axis=0), spots.max(axis=0)
+    while pieces:
+        # The two strokes of a cross do not always meet: take them together.
+        mark, left = pieces[0], []
+        for spots in pieces[1:]:
+            both = np.r_[mark, spots]
+            if np.ptp(both, axis=0).max() <= MARK_MAX_MM:
+                mark = both
+            else:
+                left.append(spots)
+        pieces = left
+        low, high = mark.min(axis=0), mark.max(axis=0)
         middle = (low + high) / 2
-        if 6.0 <= max(high - low) <= MARK_MAX_MM and math.dist(middle, wanted) <= MAX_SHIFT_MM:
-            best, most = middle.tolist(), len(spots)
+        size = max(high - low)
+        if len(mark) > most and 6.0 <= size <= MARK_MAX_MM and math.dist(middle, wanted) <= MAX_SHIFT_MM:
+            best, most = middle.tolist(), len(mark)
             LOGGER.info("New mark %.0f x %.0f mm at %s, wanted %s", *(high - low), np.round(middle), np.round(wanted))
     return best
 
@@ -489,10 +498,13 @@ def pressed_mm(trace) -> float | None:
     if down.sum() < 3 or hover.sum() < 3:
         return None
     pressed = float(np.median(lag[down, 2]) - np.median(lag[hover, 2]))
-    LOGGER.info(
-        "Pen: held up %.1f mm; on the paper (forward, left) sent %s real %s",
-        pressed, np.round(np.ptp(sent[down, :2], axis=0)), np.round(np.ptp(real[down, :2], axis=0)),
-    )
+    LOGGER.info("Pen: held up %.1f mm", pressed)
+    edges = np.flatnonzero(np.diff(np.r_[False, down, False].astype(int)))
+    for a, b in zip(edges[::2], edges[1::2]):  # each stroke, (forward, left) of the arm's base
+        LOGGER.info(
+            "Stroke sent %s to %s, real %s to %s",
+            *(np.round(path[k, :2]) for path in (sent, real) for k in (a, b - 1)),
+        )
     return pressed
 
 

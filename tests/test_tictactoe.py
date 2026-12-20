@@ -532,3 +532,14 @@ def test_old_marks_are_not_new_when_the_view_moved_a_little(drift) -> None:
         assert (seen is not None) == found
         if found:
             assert np.hypot(*(np.array(seen) - wanted)) < 2.0
+
+
+def test_two_strokes_that_do_not_meet_are_one_mark() -> None:
+    # 2026-12-20: 14 x 24 mm around (98, 67) and 9 x 30 mm around (114, 63) were taken for two marks.
+    before = np.full((480, 800), 190, np.uint8)
+    after = before.copy()
+    for a, b in (((92, 56), (104, 78)), ((118, 49), (110, 77))):
+        ends = ttt._through(np.linalg.inv(TO_SHEET), [a, b]) * np.float64([800, 480])
+        cv2.line(after, *[tuple(int(v) for v in e) for e in ends], 120, 2, cv2.LINE_AA)
+    seen = ttt.find_new_mark(before, after, TO_SHEET, (94, 62))
+    assert seen == pytest.approx([105, 63.5], abs=1.0)
