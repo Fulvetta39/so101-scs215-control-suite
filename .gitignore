@@ -41,8 +41,10 @@ legacy/SO101_SCS215_视觉闭环控制/*任务说明.md
 # JARVIS (plan B)
 .venv_perception/
 *.egg-info/
-# MediaPipe models (~8 MB): copy from the teammate handoff package, see README
+# MediaPipe models (~8 MB): downloaded separately, see README
 jarvis/perception/models/
 
 # Board position taught on this desk (tic-tac-toe)
 data/tictactoe.json
+# Actions recorded on this arm
+data/skills.robot.json

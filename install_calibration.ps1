@@ -1,9 +1,9 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
 
 $Source = Join-Path $PSScriptRoot "calibration\so101-follower.json"
 if (-not (Test-Path -LiteralPath $Source)) {
-    throw "The handoff package does not contain calibration\so101-follower.json."
+    throw "Missing calibration\so101-follower.json."
 }
 
 $TargetDirectory = Join-Path $env:USERPROFILE `

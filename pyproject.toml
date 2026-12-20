@@ -22,10 +22,6 @@ dependencies = [
 robot = [
   "lerobot[feetech] @ git+https://github.com/JyiDeng/lerobot_EAI_SCS215.git@bd2ee0bd961904090873d208fe79dc0ab3a4f863",
 ]
-test = [
-  "httpx>=0.28,<1.0",
-  "pytest>=8.0,<10.0",
-]
 perception = [
   "mediapipe==1.2.3",
 ]
@@ -39,10 +35,6 @@ include = ["jarvis*"]
 
 [tool.setuptools.package-data]
 "jarvis.perception" = ["models/*.tflite", "models/*.task"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-q"
 
 [tool.ruff]
 target-version = "py312"

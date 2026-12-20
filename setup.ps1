@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipRobotDependencies,
     [switch]$VerifyOnly,
     [string]$PythonExe = ""
@@ -57,7 +57,7 @@ function Find-Python312 {
             return $Candidate
         }
     }
-    throw "Python 3.12 was not found. Install Python 3.12, or run .\bootstrap_handoff.ps1 -PythonExe 'C:\full\path\python.exe'."
+    throw "Python 3.12 was not found. Install Python 3.12, or run .\setup.ps1 -PythonExe 'C:\full\path\python.exe'."
 }
 
 $MainPython = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
@@ -78,7 +78,6 @@ if ($VerifyOnly) {
     Write-Host "Existing Python environments are valid:" -ForegroundColor Green
     Write-Host "  $MainPython"
     Write-Host "  $PerceptionPython"
-    & $MainPython handoff_doctor.py
     exit 0
 }
 
@@ -91,11 +90,11 @@ if (-not (Test-Python312 $MainPython)) {
 Invoke-Checked "Upgrade pip in .venv" $MainPython @("-m", "pip", "install", "-U", "pip")
 if (-not $SkipRobotDependencies) {
     Invoke-Checked "Install main robot dependencies" $MainPython @(
-        "-m", "pip", "install", "-e", ".[test,robot]"
+        "-m", "pip", "install", "-e", ".[robot]"
     )
 } else {
-    Invoke-Checked "Install main test dependencies" $MainPython @(
-        "-m", "pip", "install", "-e", ".[test]"
+    Invoke-Checked "Install main dependencies" $MainPython @(
+        "-m", "pip", "install", "-e", "."
     )
 }
 
@@ -125,16 +124,13 @@ if (-not $SkipRobotDependencies) {
 }
 
 if (Test-Path -LiteralPath "calibration\so101-follower.json") {
-    & (Join-Path $PSScriptRoot "install_handoff_calibration.ps1")
+    & (Join-Path $PSScriptRoot "install_calibration.ps1")
 }
 
 if (-not (Test-Path -LiteralPath ".env")) {
     Copy-Item -LiteralPath ".env.example" -Destination ".env"
     Write-Host "Created .env. Edit it and add your own DASHSCOPE_API_KEY." -ForegroundColor Yellow
 }
-
-Write-Host "`nRunning tests..." -ForegroundColor Cyan
-Invoke-Checked "Run automated tests" $MainPython @("-m", "pytest", "-q")
 
 Write-Host "`nEnvironment setup completed." -ForegroundColor Green
 Write-Host "Next: add DASHSCOPE_API_KEY to .env, confirm COM/camera in config.robot.toml, then start the service." -ForegroundColor Yellow

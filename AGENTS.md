@@ -1,30 +1,26 @@
 # JARVIS 方案 B 项目规则
 
 本仓库的最终目标是完整方案 B：“共同注意社交机器人 + 语音命名示教”，当前使用
-SO101 和 Feetech SCS215。现有可运行版本只是视觉基线，不代表项目最终范围。
+SO101 和 Feetech SCS215。当前进度见 `PROJECT_STATE.md`。
 
 ## 每次开始工作前
 
 1. 先阅读：
    - `PROJECT_STATE.md`
    - `ROADMAP.md`
-   - `TEAMMATE_HANDOFF.md`
-   - `MIDTERM_DEMO.md`
+   - `DEMO_DAY.md`
 2. 检查 `git status`，保留用户已有修改。
-3. 运行 `.\.venv\Scripts\python.exe -m pytest -q`。
-4. 需要检查硬件时先运行：
+3. 测试文件在 git 历史里（提交 d7ae713 的 `tests/`），改代码前先取回并运行。
+4. 需要检查供电时先关掉服务，再运行：
 
    ```powershell
-   .\.venv\Scripts\python.exe handoff_doctor.py
+   ..\.venv\Scripts\python.exe tools\check_power.py
    ```
 
 ## 当前技术约束
 
-- 当前稳定基线只启用人脸跟踪和手指指向；语音 Agent 与物体命名默认停用。
-- 继续完整项目时，按 `ROADMAP.md` 分阶段恢复语音、统一控制和连续示教，
-  不能把当前视觉精简版误认为项目已经完成。
 - 机械臂使用课程适配版 LeRobot SCS215，不要直接替换成官方 STS3215 版本。
-- 串口和相机索引取决于当前电脑，以 `config.robot.toml` 和 `handoff_doctor.py` 为准。
+- 串口和相机索引取决于当前电脑，以 `config.robot.toml` 为准。
 - 视觉环境是 `.venv_perception`，机械臂和服务环境是 `.venv`。
 - 感知模型位于 `jarvis/perception/models/`。
 - 校准文件属于具体机械臂。没有明确理由时不要修改或重新校准。
@@ -42,7 +38,7 @@ SO101 和 Feetech SCS215。现有可运行版本只是视觉基线，不代表�
 ## 代码与测试规则
 
 - 修改代码使用小范围补丁，不覆盖无关修改。
-- 新增功能必须补测试；至少保证现有 35 项测试继续通过。
+- 新增功能必须补测试；至少保证 d7ae713 的 328 项测试继续通过。
 - 重要行为使用真机验证时，先做影子模式或单步测试。
 - 不在未经授权的公共网络上暴露摄像头和机器人控制接口。
 - 完成重要里程碑后更新 `PROJECT_STATE.md` 和 `ROADMAP.md`。
@@ -50,17 +46,10 @@ SO101 和 Feetech SCS215。现有可运行版本只是视觉基线，不代表�
 ## 主要入口
 
 ```powershell
-# 完整环境安装或检查
-.\bootstrap_handoff.ps1
-.\bootstrap_handoff.ps1 -VerifyOnly
-
-# 机器人主服务
-.\run.ps1 -Config config.robot.toml
-
-# 中期视觉演示
-.\run_midterm_demo.ps1 -Smooth
+.\setup.ps1          # 安装环境
+.\start_jarvis.ps1   # 启动（同 启动JARVIS.cmd）
+.\stop_jarvis.ps1    # 关闭，会卸力
 ```
 
-统一视觉入口：`http://127.0.0.1:8000/demo`  
-视觉子服务：`http://127.0.0.1:8768/`  
-旧语音页面：`http://127.0.0.1:8000/agent`（默认停用）
+聊天：`http://127.0.0.1:8000/demo`  
+井字棋：`http://127.0.0.1:8000/tictactoe`
