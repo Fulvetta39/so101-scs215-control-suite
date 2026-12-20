@@ -91,6 +91,42 @@ def resample(samples: Sequence[HandSample], rate_hz: float) -> list[HandSample]:
     return result
 
 
+ARM_SMOOTH_S = 0.1  # the body model's angles tremble by tens of degrees at close range
+EVEN_DEG_PER_S = 70.0  # a little below what playback allows, so it never has to brake
+MAX_STRETCH = 2.5
+
+
+def steady(values: Sequence[float], rate_hz: float, sigma_s: float) -> list[float]:
+    """Gaussian average without delay: trembling goes, a wave of the arm stays."""
+    reach = int(math.ceil(3 * sigma_s * rate_hz))
+    weights = [math.exp(-0.5 * (k / (sigma_s * rate_hz)) ** 2) for k in range(-reach, reach + 1)]
+    out = []
+    for i in range(len(values)):
+        near = [(w, values[i + k]) for k, w in zip(range(-reach, reach + 1), weights) if 0 <= i + k < len(values)]
+        out.append(sum(w * v for w, v in near) / sum(w for w, _ in near))
+    return out
+
+
+def even_pace(
+    frames: list[dict[str, float]], to_units: Callable[[str, float], float], rate_hz: float
+) -> list[dict[str, float]]:
+    """Slow a fast motion down as a whole. Playback would brake inside every
+    single swing instead, which looks like stopping and starting."""
+    fastest = max(
+        (abs(b[j] - a[j]) / max(abs(to_units(j, 1.0)), 1e-9) for a, b in zip(frames, frames[1:]) for j in a), default=0.0
+    ) * rate_hz
+    stretch = min(MAX_STRETCH, fastest / EVEN_DEG_PER_S)
+    if stretch <= 1.0:
+        return frames
+    count = int(math.ceil((len(frames) - 1) * stretch)) + 1
+    out = []
+    for k in range(count):
+        at = k * (len(frames) - 1) / (count - 1)
+        i = min(int(at), len(frames) - 2)
+        out.append({j: frames[i][j] + (frames[i + 1][j] - frames[i][j]) * (at - i) for j in frames[i]})
+    return out
+
+
 def retarget(
     samples: Sequence[HandSample],
     base_pose: dict[str, float],
@@ -138,6 +174,7 @@ def retarget(
     frames = trim_idle(smooth_frames(frames))
     if len(frames) < 5:
         raise RobotError("几乎没有看到手在动，没有学到动作。")
+    frames = even_pace(frames, to_units, rate_hz)
     # End where it started so a replay leaves the arm in the viewing pose.
     frames.append({joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS})
     return frames
@@ -271,7 +308,11 @@ def retarget_arm(
         if gains.wrist_flex_straight is not None:
             turned["wrist_flex"] = clamp_position("wrist_flex", gains.wrist_flex_straight)
     frames = []
-    for s in resample_arm(samples, rate_hz):
+    timeline = resample_arm(samples, rate_hz)
+    tracks = [
+        steady([getattr(s, field) for s in timeline], rate_hz, ARM_SMOOTH_S) for field in ("dshoulder", "delbow", "dwrist")
+    ]
+    for s in (ArmSample(s.t, *angles) for s, *angles in zip(timeline, *tracks)):
         offsets = {
             joint: _soft_limit(
                 getattr(gains, sign) * gains.scale * getattr(s, field), getattr(gains, limit)
@@ -291,6 +332,7 @@ def retarget_arm(
     frames = trim_idle(smooth_frames(frames))
     if len(frames) < 5:
         raise RobotError("几乎没有看到手臂在动，没有学到动作。")
+    frames = even_pace(frames, to_units, rate_hz)
     if turn_deg or frames[0] != start:
         ramp = max(2, int(round(gains.turn_seconds * rate_hz)))
         frames = _ramp(start, frames[0], ramp) + frames + _ramp(frames[-1], start, ramp)[1:]

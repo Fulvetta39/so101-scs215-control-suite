@@ -6,6 +6,7 @@ MediaPipe Hands (planar hand motion, see imitate.py) and MediaPipe Pose
 one describes the demonstration:
 
 * the fingers opened and closed while the palm stayed -> the gripper does that
+* the arm's angles do not fit the hand's path   -> hand imitation (the arm was guessed)
 * the whole arm was visible and clearly moved  -> arm imitation (mirrored)
 * otherwise, a hand was visible enough          -> hand imitation (pan/flex)
 
@@ -31,9 +32,43 @@ ARM_MIN_MOTION_DEG = 30.0  # shoulder + elbow + wrist range
 HAND_MIN_RATIO = 0.4
 
 
-def choose_kind(frames: int, arm_seen: int, arm_motion: float, hand_seen: int) -> str | None:
+MIN_AGREEMENT = 0.6  # share of the arm's motion that the hand's path must explain
+HAND_MIN_TRAVEL = 0.08  # image widths/heights; a hand that stays put says nothing about the arm
+
+
+def arm_agreement(arm_obs, hand_obs) -> float | None:
+    """Share of the arm's angle changes that the hand's path accounts for.
+
+    Bending a real arm carries the hand along. At close range the body model
+    guesses an arm that is mostly out of the picture: its angles then jump about
+    while the hand, which is measured well, moves smoothly (2026-12-20: three
+    waves came out as a dozen jerks). None if there is too little to compare.
+    """
+    import numpy as np
+
+    hand = {t: pose[:2] for t, pose in hand_obs}
+    both = [(hand[t], angles) for t, angles in arm_obs if t in hand]
+    if len(both) < 12:
+        return None
+    at = np.array([h for h, _ in both], dtype=float)
+    at -= at.mean(axis=0)
+    if np.ptp(at, axis=0).max() < HAND_MIN_TRAVEL:
+        return None
+    x, y = at.T
+    shape = np.column_stack([np.ones(len(x)), x, y, x * x, x * y, y * y])
+    angles = np.unwrap(np.radians([a for _, a in both]), axis=0)[:, :2]  # shoulder and elbow
+    left = angles - shape @ np.linalg.lstsq(shape, angles, rcond=None)[0]
+    total = float(((angles - angles.mean(axis=0)) ** 2).sum())
+    return 1.0 - float((left**2).sum()) / total if total > 1e-9 else None
+
+
+def choose_kind(
+    frames: int, arm_seen: int, arm_motion: float, hand_seen: int, agreement: float | None = None
+) -> str | None:
     total = max(1, frames)
     arm_ok = arm_seen / total >= ARM_MIN_RATIO
+    if agreement is not None and agreement < MIN_AGREEMENT and hand_seen / total >= HAND_MIN_RATIO:
+        return "hand"  # the arm was guessed, the hand was seen
     if arm_ok and arm_motion >= ARM_MIN_MOTION_DEG:
         return "arm"
     if hand_seen / total >= HAND_MIN_RATIO:
@@ -126,12 +161,14 @@ def main() -> int:
     side = pick_side(tracks, frames)
     arm_obs = tracks[side]
     grip, fingers = grip_samples(openings, frames)
-    kind = "grip" if grip else choose_kind(frames, len(arm_obs), motion_amount(arm_obs), len(hand_obs))
+    agreement = arm_agreement(arm_obs, hand_obs)
+    kind = "grip" if grip else choose_kind(frames, len(arm_obs), motion_amount(arm_obs), len(hand_obs), agreement)
     summary = {
         "frames": frames,
         "hand_ratio": round(len(hand_obs) / max(1, frames), 2),
         "arm_ratio": round(len(arm_obs) / max(1, frames), 2),
         "arm_motion_deg": round(motion_amount(arm_obs), 1),
+        "agreement": None if agreement is None else round(agreement, 2),
         "fingers": fingers,
         "kind": kind,
     }
