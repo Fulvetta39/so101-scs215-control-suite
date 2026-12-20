@@ -33,8 +33,9 @@ STROKE_MM_S = 30.0
 TOUCH_MM_S = 15.0
 TRAVEL_MM_S = 80.0
 START_CLEARANCE_MM = 5.0
-MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 15.0
-MARK_HALF = 0.28  # half an X, in cells
+MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 30.0
+MARK_HALF = 0.36  # half a stroke of an X, in cells
+CROSS_LEAN = math.radians(40)  # between a stroke of an X and the line to the arm's base
 HANDS_OFF_S = 1.5
 INK_ADDED = 0.015  # share of a cell's middle that must turn dark to be a new mark
 CELL_PX = 100
@@ -206,9 +207,41 @@ class Sheet:
         target = target + np.array([0.0, 0.0, height_mm / 1000.0, 0.0])
         return self.geometry.solve(target, seed)
 
+    def _ground(self, x: float, y: float) -> np.ndarray:
+        """(forward, left) of a sheet point as the arm sees it, in metres."""
+        u, v = x / self.width, y / self.height
+        w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
+        return sum(k * t[:2] for k, t in zip(w, self.tips))
+
+    def _reach(self, point) -> float:
+        return float(np.linalg.norm(self._ground(*point)))
+
+    def _cross(self, middle, half: float):
+        """An X turned so that both of its strokes run toward the arm's base."""
+        x, y = (float(c) for c in middle)
+        here = self._ground(x, y)
+        slope = np.stack([self._ground(x + 1, y) - here, self._ground(x, y + 1) - here], axis=1)
+        home = np.linalg.solve(slope, -here)  # direction to the base, on the sheet
+        angle = math.atan2(home[1], home[0])
+        for lean in (CROSS_LEAN, -CROSS_LEAN):
+            dx, dy = half * math.cos(angle + lean), half * math.sin(angle + lean)
+            yield [[x - dx, y - dy], [x + dx, y + dy]]
+
     def strokes(self, board, lines, trim_mm: float) -> list[dict[str, float]]:
-        """Frames that hover in, draw each (u0, v0, u1, v1) board line, and hover out."""
+        """Frames that hover in, draw each mark, and hover out.
+
+        A mark is a (u0, v0, u1, v1) line or a (u, v) centre of an X, in board
+        units. Every stroke is pulled toward the arm: pushed away, the pen
+        swivels in the gripper.
+        """
         place = _homography(UNIT, board)
+        half = MARK_HALF / 3 * sum(math.dist(board[i], board[(i + 1) % 4]) for i in range(4)) / 4
+        segments = []
+        for mark in lines:
+            if len(mark) == 2:
+                segments += self._cross(_through(place, [mark])[0], half)
+            else:
+                segments.append(_through(place, [mark[:2], mark[2:]]).tolist())
         up = trim_mm + LIFT_MM
         frames: list[dict[str, float]] = []
         at = None
@@ -221,8 +254,8 @@ class Sheet:
                 frames.append(self.pose(*(a + (b - a) * i / steps for a, b in zip(start, to))))
             at = to
 
-        for u0, v0, u1, v1 in lines:
-            (x0, y0), (x1, y1) = _through(place, [[u0, v0], [u1, v1]]).tolist()
+        for ends in segments:
+            (x0, y0), (x1, y1) = sorted(ends, key=self._reach, reverse=True)
             go((x0, y0, up), TRAVEL_MM_S)
             go((x0, y0, trim_mm), TOUCH_MM_S)
             go((x1, y1, trim_mm), STROKE_MM_S)
@@ -234,10 +267,8 @@ def centre(cell: int) -> tuple[float, float]:
     return (cell % 3 + 0.5) / 3, (cell // 3 + 0.5) / 3
 
 
-def cross(cell: int) -> list[tuple[float, float, float, float]]:
-    u, v = centre(cell)
-    h = MARK_HALF / 3
-    return [(u - h, v - h, u + h, v + h), (u + h, v - h, u - h, v + h)]
+def cross(cell: int) -> list[tuple[float, float]]:
+    return [centre(cell)]
 
 
 def winning_stroke(line: tuple[int, int, int]) -> list[tuple[float, float, float, float]]:

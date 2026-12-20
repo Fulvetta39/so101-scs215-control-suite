@@ -77,6 +77,28 @@ def test_points_on_the_sheet_are_right_even_with_wrong_zeros_and_pen_length() ->
     assert 0.022 < lifted < 0.028
 
 
+def test_every_stroke_is_pulled_toward_the_arm_and_an_x_stays_in_its_cell() -> None:
+    geometry = Geometry(to_degrees)
+    sheet = Sheet(corner_poses(geometry)[0], to_degrees)
+    for turn in (0, 20, 45, 80):
+        board = board_at(turn=turn)
+        for mark in [*ttt.GRID, *(ttt.centre(c) for c in range(9))]:
+            tips = [geometry.tip(f) for f in sheet.strokes(board, [mark], 0.0)]
+            down = [t for t in tips if t[2] < 0.004]
+            runs = [[]]
+            for a, b in zip(down, down[1:]):
+                runs[-1].append(b)
+                if np.hypot(*(b - a)[:2]) > 0.01:  # the pen was lifted in between
+                    runs.append([])
+            assert len([r for r in runs if len(r) > 5]) == (2 if len(mark) == 2 else 1)
+            for run in (r for r in runs if len(r) > 5):
+                assert np.hypot(*run[0][:2]) >= np.hypot(*run[-1][:2]) - 0.001
+            if len(mark) == 2:
+                middle = ttt._through(ttt._homography(ttt.UNIT, board), [mark])[0]
+                centre = sheet._ground(*middle)
+                assert max(np.hypot(*(t[:2] - centre)) for t in down) < 0.5 * 0.034
+
+
 def test_corners_that_are_not_a_sheet_are_refused() -> None:
     corners, _ = corner_poses(Geometry(to_degrees))
     with pytest.raises(RobotError, match="四个角"):
@@ -254,7 +276,7 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
 
     def draw(lines, extra_mm=0.0, board=None):
         strokes.append(lines)
-        if len(lines) == 2:  # put the ink where the pen would really go
+        if len(lines[0]) == 2:  # put the ink where the pen would really go
             cell = next(c for c in range(9) if ttt.cross(c) == lines)
             game.crosses.append(drawn_cell(game, cell))
 
@@ -268,7 +290,7 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
         game.where = board_at(120 + 4 * len(game.circles), 95, 100, 15 + 5 * len(game.circles))  # the paper slips
         said = game.human_moved(quiet)
     assert "我赢了" in said
-    assert len(strokes[-1]) == 1  # the line through three
+    assert len(strokes[-1][0]) == 4  # the line through three
     assert "没有在下棋" in game.human_moved(quiet)
 
 
