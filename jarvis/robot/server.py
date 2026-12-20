@@ -514,6 +514,7 @@ GAME_STEPS = {
     "draw_tictactoe_board": "好，我画个棋盘。",
     "test": "试画一个叉。",
     "rehearse": "先在纸上方空走一遍。",
+    "relook": "换成现在的姿势看棋盘。",
 }
 
 
@@ -535,6 +536,7 @@ def _game_step(runtime: Runtime, step: str, me_first: bool = False) -> tuple[str
         "draw_tictactoe_board": game.draw_grid,
         "test": game.test_cross,
         "rehearse": game.rehearse,
+        "relook": game.relook,
     }[step]
 
     def done(final: str) -> None:
@@ -585,7 +587,7 @@ def _game_action(runtime: Runtime, action: str, body: GameRequest) -> str:
     game, arm = runtime.game, runtime.arm
     steps = {
         "start": "play_tictactoe", "moved": "tictactoe_moved", "grid": "draw_tictactoe_board",
-        "test": "test", "rehearse": "rehearse",
+        "test": "test", "rehearse": "rehearse", "relook": "relook",
     }
     if action in steps:
         return _game_step(runtime, steps[action], body.me_first)[0]

@@ -622,6 +622,67 @@ def test_a_cross_that_hardly_shows_is_drawn_again_lower(game, monkeypatch, tries
     assert ("帮我描一下" in said) == words
 
 
+def other_view(game, monkeypatch, moved=0.0):
+    """The arm in a lower pose with its own picture of the same paper."""
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(game, "_play", jump(game.arm))
+    old = dict(game.look)
+    new = {**old, "elbow_flex": old["elbow_flex"] + 15}
+    game.arm.backend.positions = dict(new)
+    shares = ttt._homography([[0, 0], [1, 0], [1, 1], [0, 1]], [[0.06, -0.1], [0.97, -0.06], [0.92, 0.8], [0.1, 0.84]])
+    scale = np.diag([800.0, 480.0, 1.0])
+    warp = scale @ shares @ np.linalg.inv(scale)
+    looks = []
+
+    def seen() -> bytes:
+        low = abs(game.arm.positions()["elbow_flex"] - new["elbow_flex"]) < 2
+        if not looks or looks[-1] != low:
+            looks.append(low)
+        where = board_at(150 + (moved if len(looks) > 2 else 0), 105, 80, 5)
+        jpeg = paper([], [], where)
+        if not low:
+            return jpeg
+        picture = cv2.imdecode(np.frombuffer(jpeg, np.uint8), 0)
+        return cv2.imencode(".jpg", cv2.warpPerspective(picture, warp, (800, 480), borderValue=130))[1].tobytes()
+
+    game.seen = seen
+    return old, new, looks
+
+
+def test_a_new_viewing_pose_keeps_the_calibration(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    old, new, looks = other_view(game, monkeypatch)
+    outline, corners = game.sheet.outline(), list(game.corners)
+    from_old = ttt._through(ttt._homography(game.image, outline), ttt._through(np.linalg.inv(TO_SHEET), board_at(150, 105, 80, 5)))
+    assert "记住了" in game.relook(lambda _t: None)
+    assert looks == [True, False, True]
+    assert game.look["elbow_flex"] == pytest.approx(new["elbow_flex"]) and game.corners == corners
+    game._read()
+    here = np.array(game._board_on_sheet(game.sheet))
+    assert max(min(math.dist(a, b) for b in from_old) for a in here) < 3.0
+    again = TicTacToe(game.arm, game.teacher, game.frame, game.path)
+    assert again.look == game.look and again.next_look is None and again.missing() is None
+
+
+def test_paper_moved_between_the_looks_keeps_the_old_pose(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    old, new, _ = other_view(game, monkeypatch, moved=20.0)
+    image = game.image
+    with pytest.raises(RobotError, match="纸动了"):
+        game.relook(lambda _t: None)
+    assert game.look == old and game.image == image
+    again = TicTacToe(game.arm, game.teacher, game.frame, game.path)
+    assert again.next_look["elbow_flex"] == pytest.approx(new["elbow_flex"])  # no need to place the arm again
+
+
+def test_a_test_cross_is_only_drawn_where_the_camera_sees(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    blank = np.full((480, 800), 190, np.uint8)
+    assert game._free_spot(blank) is not None
+    game.image = [[x * 3 + 2, y * 3] for x, y in game.image]  # all of the sheet beside the picture
+    assert game._free_spot(blank) is None
+
+
 def test_a_sagging_arm_is_brought_exactly_to_the_viewing_pose(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     sag = {"shoulder_lift": 3.0, "elbow_flex": -2.5}  # degrees short of wherever it is sent

@@ -65,6 +65,8 @@ FLATTER_DEG = (0.0, 5.0, 10.0, 15.0)  # flatter pen while lifted: that is where 
 FIRST_INK = 0.04  # the opening circle has nothing to be compared with: no smudge or shadow
 # Where the gripper and the pen are in the picture from the viewing pose (shares).
 GRIPPER = [[0.27, 1.0], [0.34, 0.77], [0.40, 0.75], [0.42, 0.69], [0.48, 0.69], [0.54, 0.79], [0.66, 0.77], [0.74, 1.0]]
+VIEW_MM = (230.0, 160.0, 330.0)  # width of the picture on the table, to find a board in a pose not measured yet
+NEW_POSE_DEG = 5.0  # an arm this close to a pose is standing in it
 PAPER_MOVED_MM = 5.0  # the pen dragged the paper along
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
@@ -547,6 +549,16 @@ def same_order(corners, before):
     return min(turns, key=lambda c: sum(math.dist(a, b) for a, b in zip(c, before)))
 
 
+def _like(corners, before):
+    """same_order for another camera pose: only the shape's way round counts."""
+    middle, size = np.mean(before, axis=0), np.std(before, axis=0)
+    own = (np.array(corners) - np.mean(corners, axis=0)) / np.std(corners, axis=0)
+    turns = [np.roll(own, -k, axis=0) for k in range(4)]
+    wanted = (np.array(before) - middle) / size
+    best = min(range(4), key=lambda k: float(np.linalg.norm(turns[k] - wanted)))
+    return corners[best:] + corners[:best]
+
+
 def new_marks(before: list[float], now: list[float], board: list[str]) -> list[int]:
     return [i for i in range(9) if not board[i] and now[i] - before[i] > INK_ADDED]
 
@@ -567,6 +579,7 @@ class TicTacToe:
         self.look: dict[str, float] | None = None
         self.image: list[list[float]] | None = None  # where the camera sees the sheet's corners
         self.seen_board: list[list[float]] | None = None  # the board in the last picture
+        self.next_look: dict[str, float] | None = None  # a new viewing pose, not measured yet
         self.trim_mm = START_CLEARANCE_MM
         self.tilt = [0.0, 0.0, 0.0]
         self.shift = [0.0, 0.0]  # see Sheet.shift; learned from where marks really land
@@ -592,6 +605,9 @@ class TicTacToe:
             out, left = (float(v) for v in saved.get("shift_mm", (0.0, 0.0)))
             if math.hypot(out, left) <= MAX_SHIFT_MM:  # false for nan too
                 self.shift = [out, left]
+            after = saved.get("next_look")
+            if after is not None and all(math.isfinite(float(after[j])) for j in JOINTS):
+                self.next_look = after
             tilt = [float(v) for v in saved.get("tilt_mm", (0.0, 0.0, 0.0))]
             if len(tilt) == 3 and all(abs(v) <= MAX_TILT_MM for v in tilt):
                 self.tilt = tilt
@@ -613,7 +629,7 @@ class TicTacToe:
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm, "shift_mm": self.shift, "tilt_mm": self.tilt}
+        saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm, "shift_mm": self.shift, "tilt_mm": self.tilt, "next_look": self.next_look}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(saved, indent=1), encoding="utf-8")
         for tries in range(10):
@@ -658,7 +674,7 @@ class TicTacToe:
         pose = self.arm.guided_positions()
         if what == "look":
             self.look = pose
-            self.image = None
+            self.image = self.next_look = None
         else:
             # Always keep the new point: refusing it would leave no way to
             # replace a wrong set one corner at a time.
@@ -679,7 +695,7 @@ class TicTacToe:
     def forget(self) -> None:
         """Start the calibration over."""
         self.corners = [None] * 4
-        self.look = self.image = self.seen_board = None
+        self.look = self.image = self.seen_board = self.next_look = None
         self.trim_mm = START_CLEARANCE_MM
         self.tilt = [0.0, 0.0, 0.0]
         self.shift = [0.0, 0.0]
@@ -800,7 +816,9 @@ class TicTacToe:
         def in_view(at) -> bool:
             spots = [(u, v) for u in np.linspace(0, 1, 13) for v in np.linspace(0, 1, 13)]
             seen = _through(to_picture, _through(_homography(UNIT, at.tolist()), spots))
-            return all(cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in seen)
+            return bool(np.all((seen > 0.0) & (seen < 1.0))) and all(
+                cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in seen
+            )
 
         def in_reach(at) -> bool:
             try:
@@ -869,8 +887,17 @@ class TicTacToe:
         spots = [_through(place, [centre(c)])[0].tolist() for c in (4, 0, 1, 2, 3, 5, 6, 7, 8)]
         near = sheet._reach(spots[0]) - 0.01
         lines = _lines_on_sheet(_thin_lines(picture), _homography(self.image, sheet.outline()))
+        to_picture = np.linalg.inv(_homography(self.image, sheet.outline()))
+        hidden = cv2.convexHull(np.float32(GRIPPER))
+
+        def in_view(spot) -> bool:  # a higher or lower viewing pose may not show the whole sheet
+            around = _through(to_picture, [[spot[0] + a, spot[1] + b] for a in (-15, 0, 15) for b in (-15, 0, 15)])
+            return bool(np.all((around > 0.0) & (around < 1.0))) and all(
+                cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in around
+            )
+
         for spot in spots:
-            if sheet._reach(spot) >= near and (np.abs(lines - spot).max(axis=1) < 15.0).sum() < 20:
+            if in_view(spot) and sheet._reach(spot) >= near and (np.abs(lines - spot).max(axis=1) < 15.0).sum() < 20:
                 return spot
         return None
 
@@ -942,6 +969,74 @@ class TicTacToe:
             raise RobotError("手臂还是放松的，请先点“扶好了，锁住”。")
 
     # Steps, each run in the background with `note` showing progress
+
+    def _apart(self, a: dict[str, float], b: dict[str, float]) -> float:
+        return max(abs(self.arm.to_degrees(j, a[j] - b[j])) for j in JOINTS if j != "gripper")
+
+    def _corners_in_view(self, to_sheets) -> list[list[float]]:
+        shots = []
+        for _ in range(8):
+            jpeg = self.frame()
+            shots += [c for c in (find_board(jpeg, m) for m in to_sheets) if c is not None][:1]
+            if len(shots) == 5:
+                break
+            time.sleep(self.settle_s / 4)
+        if len(shots) < 3:
+            raise RobotError("没找到棋盘。棋盘要有外框、完整露出来，手别挡着。")
+        return np.median([same_order(c, shots[0]) for c in shots], axis=0).tolist()
+
+    def relook(self, note) -> str:
+        """Make the pose the arm is in the viewing pose, without calibrating again.
+
+        The same board is looked at from the new pose, the old one, and the new one
+        again; the old view says where it lies, which tells what the new view shows.
+        """
+        self._require_ready()
+        self.playing = False
+        now = self.arm.positions()
+        if self.next_look is None or min(self._apart(now, self.next_look), self._apart(now, self.look)) > NEW_POSE_DEG:
+            self.next_look = {**now, "gripper": self.look["gripper"]}
+            self._save()
+        old, new = self.look, self.next_look
+        if self._apart(old, new) < LOOK_DEG:
+            self.next_look = None
+            self._save()
+            return "现在就是看棋盘的姿势，不用换。"
+        note("我用新旧两个姿势各看一次棋盘，手离开，纸别动")
+        time.sleep(HANDS_OFF_S)
+        rough = [np.diag([w, w * 0.6, 1.0]) for w in VIEW_MM]
+        outline = self.sheet.outline()
+
+        def view(pose, to_sheets, name: str) -> list[list[float]]:
+            self.look = pose
+            self._to_look()
+            time.sleep(self.settle_s)
+            try:
+                return self._corners_in_view(to_sheets)
+            except RobotError as exc:
+                raise RobotError(f"从{name}姿势看，{exc}挪一下纸再来一次，新姿势我记着。") from exc
+
+        try:
+            first = view(new, rough, "新")
+            seen = view(old, [_homography(self.image, outline)], "旧")
+            last = same_order(view(new, rough, "新"), first)
+        finally:
+            self.look = old
+        table = _through(_homography(self.image, outline), _like(seen, first)).tolist()
+        to_sheet = _homography(last, table)
+        moved = float(np.linalg.norm(_through(to_sheet, first) - table, axis=1).max())
+        LOGGER.info("New viewing pose: board at %s mm, repeated within %.1f mm", np.round(table).tolist(), moved)
+        if moved > PAPER_MOVED_MM:
+            raise RobotError("看的时候纸动了，把纸贴住再来一次，新姿势我记着。")
+        self.look, self.next_look = new, None
+        self.image = _through(np.linalg.inv(to_sheet), outline).tolist()  # may reach past the picture
+        self.seen_board = last
+        self._save()
+        try:
+            self._check_place()
+        except RobotError as exc:
+            return f"新的预备姿势记住了。{exc}"
+        return "新的预备姿势记住了，棋盘放在现在这个位置就行。"
 
     def rehearse(self, note) -> str:
         """The test cross, 2 cm above the paper."""
