@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,12 +33,15 @@ SYSTEM = """你是“小贾”，一台放在桌上的 SO101 机械臂。腕部�
 - 有未保存的动作时，“这个叫××”“这个动作叫××”“记住这叫××”都是要存起来 → save_new_action。
 - 有未保存的动作时，用户明确说“播放/回放/再来一遍/把刚才那个做一下” → play_new_action；“存起来，叫××”→ save_new_action；“不要了”→ discard_new_action。有未保存的动作不代表每句话都是要播放：别的要求照常按意思选工具。
 - 语音识别常有同音错字，先按读音猜原意再选，比如“相和/像机”=相机，“水瓶”=水平。猜不出意思就用 reply 问一句，绝不要用播放之类的动作去凑。
-- 只按用户这一句话的意思行动。这句话看不懂、像乱码或和上下文对不上时，用 reply 问一句，绝不能从之前的对话里挑一个任务来执行，也绝不能让机械臂动。
+- 只按用户这一句话的意思行动。这句话看不懂、像乱码或和上下文对不上时，用 reply 问一句，绝不能从之前的对话里挑一个任务来执行，也绝不能让机械臂动。唯一的例外：你上一句正在向用户确认一个要求，而这一句是在回答（“对”“对的”“是的”“好”），就马上执行你刚确认的那个要求，不要再问。
 - “把摄像头/相机转成水平”“平视”“看正前方”是要把摄像头调到水平朝前 → see_and_act（看着画面调）。
 - 动作名称一律写成简体字（用户说“點頭”就写“点头”）。
 - 要做动作库里已有的动作（名字可能说得不完全一样，选最接近的）→ play_action。只能选“当前状态”里动作库列出的名字；库里没有的（比如库是空的）就用 perform_motion 现场编排。
 - 要做动作库里没有、但能用关节编排的简单动作（点头、摇头、抬头低头、挥一挥、伸懒腰等），做完回到原位 → perform_motion。
 - 要转到/抬到/低到某个方向并停在那里（“向左转 20 度”“抬头”“低头”“往下看一点”）→ move，不会自动回原位。单独说“低头/抬头/左转/右转”都是 move（停在那里），不是 perform_motion；只有“点头”“摇头”“低头再抬起来”“做几下”这种来回的动作才用 perform_motion。没说度数时转 20～30 度，“一点”就 10 度左右。用户纠正说“不是A是B”（比如“不是点头是低头”）时，直接做 B，不用再问。转多少度都可以，机械臂自己会限在安全范围内。
+- 说了厘米，或者要夹爪/机械臂整体往上、往下、往前、往后移动（“夹爪往上抬20厘米，再往后走20厘米”“整体往后移动”单独一句“往后”“往前”“后退”“往后退一点”“靠近一点”“再高一点”）→ move_gripper，一次把几个方向都填上。没说多远就写 5 厘米，“一点”写 3 厘米。你能整体移动夹爪，不要说做不到。没提移动、只说看（“往上看”）才用 move。
+- 点名某个舵机/电机/关节（“2号舵机向后转”“底座转 30 度”“3号往下伸一点”）→ turn_servo。语音识别常把“舵机”写成墮姬、剁雞、篤姬等，都是舵机。没说度数写 20，“一点”写 10。6 号是夹爪，也用 turn_servo。
+- 方向清楚的要求直接做，不要反问“是想让我……吗”。距离或角度太大也直接做，程序会停在够得到的地方。
 - “转回来”“回到原位”“恢复原样”→ go_home。
 - 凡是需要看摄像头的事 → see_and_act，task 写清楚要做什么。比如：“你看到了什么”“这是什么”“我比的数字几”“看看我指的方向桌上有什么”“对准那个盒子”。task 要保留原话的意思：“我手指比的数字几”是问手势，不是让你顺着手指去找。它会一边看画面一边转动，直到完成。task 只按这一句话的意思写，不要把上一句的任务带进来。
 - “看着我”“看我”“转过来看我”“把我的脸放中间”“跟着我”，还有只喊名字（“小贾”“小贾你在哪”“小贾过来”“看这边”），以及“你看看我在哪”“找找我”“我在哪”→ look_at_me（人脸跟踪；画面里没人时会先左右转着找人）。
@@ -59,6 +63,31 @@ perform_motion 每个关键帧写 seconds（到达这一帧用的秒数，0.3～
 move 的 offsets 用直白方向：turn_right（往右转，往左写负数）、look_down（低头，抬头写负数）、raise_arm（抬大臂）、stretch_forearm_down（小臂往下伸）。
 say 只说你做了什么或回答问题，简短；不要每次提醒“可以存起来”，只有用户明显想留下这个动作时再提。
 例：点头两次 = [{"wrist_flex":20,"seconds":0.4},{"wrist_flex":-10,"seconds":0.4},{"wrist_flex":20,"seconds":0.4},{"wrist_flex":0,"seconds":0.4}]。"""
+
+# Words the recogniser should expect; it wrote 舵机 as 墮姬, 剁雞, 篤姬.
+ASR_CONTEXT = (
+    "这是用户对桌面机械臂“小贾”说的话。常用词：小贾、舵机、1号舵机、2号舵机、3号舵机、4号舵机、5号舵机、6号舵机、"
+    "夹爪、底座、大臂、小臂、手腕、摄像头、向前转、向后转、往上抬、往后移、厘米、度、"
+    "夹紧、松开、井字棋、我下好了、播放、存起来、点头、挥手。"
+)
+SERVO = re.compile(r"(?<=[号號])\s*(?:[墮堕剁舵篤笃惰躲多舵][姬机機鸡雞基击擊]|[电電][机機])")
+
+
+def fix_terms(text: str) -> str:
+    """"2號墮姬" -> "2號舵机": the sounds are right, the word is not one it knows."""
+    return SERVO.sub("舵机", text).replace("甲爪", "夹爪").replace("夾爪", "夹爪")
+
+
+BARE_SHIFT = re.compile(r"^(?:再)?(?:往|向)(后|後|前)(?:面)?(?:退|移|移动|移動|走)?(一点|一點|点|點)?[。，！!.]?$")
+
+
+def spell_out(text: str) -> str:
+    """A bare "往后" means the whole gripper; the model took it for a turn."""
+    found = BARE_SHIFT.match(text.strip())
+    if found is None:
+        return text
+    return f"夹爪整体往{'前' if found[1] == '前' else '后'}移动{'一点' if found[2] else ''}"
+
 
 SAY = {"type": "string", "description": "这一轮要对用户说的话，一两句。"}
 NAME = {"type": "string", "description": "动作名称，必须用简体字，例如 点头、挥手"}
@@ -108,6 +137,33 @@ TOOLS = [
             "type": "object",
             "properties": {k: {"type": "number", "description": v} for k, v in DIRECTION_HELP.items()},
         },
+    ),
+    _tool(
+        "move_gripper",
+        "让夹爪整体平移若干厘米并停住。",
+        moves={
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "direction": {"type": "string", "enum": ["up", "down", "forward", "back", "left", "right"]},
+                    "cm": {"type": "number", "description": "厘米，正数。没说多远写 5，“一点”写 3"},
+                },
+                "required": ["direction", "cm"],
+            },
+            "description": "往后（back）是靠近底座，往前（forward）是离底座更远",
+        },
+    ),
+    _tool(
+        "turn_servo",
+        "转动一个指定编号的舵机并停住。",
+        servo={"type": "integer", "minimum": 1, "maximum": 6, "description": "1=底座 2=大臂（肩） 3=小臂（肘） 4=手腕俯仰 5=手腕旋转 6=夹爪"},
+        direction={
+            "type": "string",
+            "enum": ["left", "right", "forward", "back", "up", "down", "clockwise", "counterclockwise", "open", "close"],
+            "description": "用户说的方向，原样选。“往后转/后传”=back，“往前”=forward，夹爪张开=open",
+        },
+        degrees={"type": "number", "description": "度数，正数。没说写 20，“一点”写 10"},
     ),
     _tool("grip", "合上夹爪，把夹爪里的东西夹紧并一直夹住。"),
     _tool("release", "张开夹爪，松开夹着的东西。"),
@@ -168,6 +224,7 @@ class VoiceService:
             response = self._fast().chat.completions.create(
                 model=self.settings.asr_model,
                 messages=[
+                    {"role": "system", "content": [{"type": "text", "text": ASR_CONTEXT}]},
                     {
                         "role": "user",
                         "content": [
@@ -179,7 +236,7 @@ class VoiceService:
             )
         except Exception as exc:
             raise VoiceError(f"语音识别失败：{exc}") from exc
-        return (response.choices[0].message.content or "").strip()
+        return fix_terms((response.choices[0].message.content or "").strip())
 
     def understand(
         self, text: str, library: list[str], has_draft: bool, away: dict | None = None, teaching: bool = False,
@@ -196,8 +253,9 @@ class VoiceService:
         messages.extend(self.history)
         messages.append({
             "role": "user",
-            "content": f"用户这一句：「{text}」\n（只按这一句的意思选工具。前面的对话只用来理解“再来一遍/刚才那个”这类指代；"
-            "这一句本身没有明确要求时，用 reply 问清楚，不要重复执行之前的任务。）",
+            "content": f"用户这一句：「{spell_out(fix_terms(text))}」\n（只按这一句的意思选工具。前面的对话只用来理解“再来一遍/刚才那个”这类指代；"
+            "这一句本身没有明确要求时，用 reply 问清楚，不要重复执行之前的任务。"
+            "但如果你上一句在问用户要不要做某件事，而这一句是肯定的回答，就立刻去做那件事。）",
         })
         try:
             response = self._fast().chat.completions.create(

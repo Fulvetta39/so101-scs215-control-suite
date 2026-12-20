@@ -69,6 +69,7 @@
 - 夹爪可用语音“夹紧/松开”，做动作时保持夹持。
 - “帮我找东西”（`jarvis/robot/find.py`）：扫视、对准、回报。待真机验证。
 - 井字棋（`jarvis/robot/tictactoe.py`，页面 `/tictactoe`）：手扶标定四角，机械臂画叉、人画圈。待真机标定和试画。
+- 语音按厘米平移夹爪（`jarvis/robot/reach.py`，`move_gripper`）、按编号转舵机（`turn_servo`，1～6 号）。模拟测试通过，待真机确认。
 
 ## 已知限制
 

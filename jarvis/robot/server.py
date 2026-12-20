@@ -4,6 +4,7 @@ from typing import Literal
 
 import asyncio
 import logging
+import math
 import os
 import threading
 import time
@@ -584,6 +585,35 @@ def _game_action(runtime: Runtime, action: str, body: GameRequest) -> str:
     raise RobotError("没有这个操作。")
 
 
+def number(value) -> float:
+    """A model's number argument; 0 when it is missing or not a number."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
+_BEND = {"forward": 1, "down": 1, "back": -1, "up": -1}
+SERVO_SIGNS = {
+    1: {"right": 1, "clockwise": 1, "left": -1, "counterclockwise": -1},
+    2: _BEND, 3: _BEND, 4: _BEND,
+    5: {"clockwise": 1, "right": 1, "counterclockwise": -1, "left": -1},
+    6: {"open": 1, "close": -1},
+}
+SHIFTS = {"up": (0, 1), "down": (0, -1), "forward": (1, 1), "back": (1, -1), "left": (2, 1), "right": (2, -1)}
+
+
+def shift_of(moves) -> list[float]:
+    """[{"direction": "back", "cm": 20}, ...] -> [up, forward, left] in cm."""
+    total = [0.0, 0.0, 0.0]
+    for move in moves if isinstance(moves, list) else []:
+        if isinstance(move, dict) and move.get("direction") in SHIFTS:
+            axis, sign = SHIFTS[move["direction"]]
+            total[axis] += sign * abs(number(move.get("cm")))
+    return total
+
+
 def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
     """Run one understood intent. Returns (what to say, command kind)."""
     commands = runtime.commands
@@ -614,7 +644,7 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
                 runtime.arm.stop_smooth_tracking()
         return (intent.say or "好，我不盯着你了。"), "unfollow"
     if intent.tool != "reply":
-        _quiet_follow(runtime, STAY_AFTER_LOOK_S if intent.tool in ("move", "see_and_act", "find_object") else STAY_AFTER_MOTION_S)
+        _quiet_follow(runtime, STAY_AFTER_LOOK_S if intent.tool in ("move", "move_gripper", "turn_servo", "see_and_act", "find_object") else STAY_AFTER_MOTION_S)
     if intent.tool in VOICE_COMMANDS:
         kind = VOICE_COMMANDS[intent.tool]
         message = commands.run(Command(kind))
@@ -656,6 +686,19 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
             return "没听明白要往哪边动，可以说“向左转 20 度”。", None
         commands.move(offsets)
         return (intent.say or "好。"), "move"
+    if intent.tool in ("move_gripper", "turn_servo") and runtime.see_act is not None and runtime.see_act.running:
+        raise RobotError("还在做上一个动作，请稍等，或者说“停”。")
+    if intent.tool == "move_gripper":
+        return commands.move_gripper(*shift_of(intent.args.get("moves"))), "move"
+    if intent.tool == "turn_servo":
+        servo = round(number(intent.args.get("servo")))
+        direction, degrees = str(intent.args.get("direction")), abs(number(intent.args.get("degrees")))
+        sign = SERVO_SIGNS.get(servo, {}).get(direction)
+        if sign is None or degrees < 0.5:
+            return "没听明白是几号舵机、往哪边转，可以说“2 号舵机往后转 20 度”。", None
+        if servo < 6:
+            return commands.turn_servo(servo, sign * degrees), "move"
+        intent = type(intent)("release" if sign > 0 else "grip", "", {})
     if intent.tool in ("play_tictactoe", "tictactoe_moved", "draw_tictactoe_board"):
         return _game_step(runtime, intent.tool, intent.args.get("first") == "me")
     if intent.tool in ("grip", "release"):

@@ -232,6 +232,38 @@ class CommandRunner:
         skill = {"rate_hz": 30.0, "frames": frames}
         self._play_in_background(lambda: self.teacher.play("移动", 1.0, _skill=skill), "移动")
 
+    def move_gripper(self, up_cm: float, forward_cm: float, left_cm: float) -> str:
+        """Carry the gripper some centimetres and stay there; says how far it gets."""
+        from .reach import describe, plan_shift
+
+        arm = self.arm
+        if arm.stopped:
+            raise RobotError("机械臂已停止，请先点恢复。")
+        start = arm.positions()
+        frames, reached = plan_shift(start, up_cm, forward_cm, left_cm, arm.to_degrees, arm.settings.joint_limits)
+        self._play_in_background(
+            lambda: self.teacher.play("移动", 1.0, _skill={"rate_hz": 30.0, "frames": frames}), "移动"
+        )
+        if self.home is None:
+            self.home = dict(start)
+        return describe(reached, (up_cm, forward_cm, left_cm))
+
+    def turn_servo(self, servo: int, degrees: float) -> str:
+        """Turn arm servo 1-5 by some degrees; says how far it can really go."""
+        arm = self.arm
+        if arm.stopped:
+            raise RobotError("机械臂已停止，请先点恢复。")
+        joint = MOTION_JOINTS[servo - 1]
+        wanted = max(-MAX_OFFSET_DEG, min(MAX_OFFSET_DEG, float(degrees)))
+        now = arm.positions()[joint]
+        room = arm.to_degrees(joint, arm.clamp_position(joint, now + arm.to_units(joint, wanted)) - now)
+        if abs(room) < 2 or room * wanted < 0:
+            raise RobotError(f"{servo} 号舵机这个方向已经到头了。")
+        self.move({joint: room})
+        if abs(room) < abs(wanted) - 2:
+            return f"好，{servo} 号舵机转 {abs(room):.0f} 度，再转就到头了。"
+        return f"好，{servo} 号舵机转 {abs(room):.0f} 度。"
+
 
 # --- Motions the model composes itself (e.g. "抬头低头", "点头", "摇头") ----------
 
