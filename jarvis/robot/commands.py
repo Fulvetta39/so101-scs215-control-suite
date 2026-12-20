@@ -21,6 +21,14 @@ from .robot import RobotError
 from .skills import clean_name
 
 STOP_WORDS = ("停", "别动", "別動", "不要动", "不要動", "急停", "暂停", "暫停")
+STOP_FIRST = re.compile(r"^(停|停下|停止|别动|別動|急停|暂停|暫停)[，,。！!、]")  # "停，别跟着我了"
+# "停止追踪吧" ends the face following only; it used to count as "停" and lock the arm.
+UNFOLLOW = re.compile(
+    r"(停|别|別|不要|不用|取消|结束|結束|关|關)[^，,。]{0,3}?"
+    r"((人脸|人臉|面部|脸部|臉部)?(追踪|追蹤|跟踪|跟蹤|跟随|跟隨)|跟(着|著)|(看|盯)(着|著)?(?=我))"
+    r"(我|人|脸|臉)?(的)?(脸|臉|人脸|人臉|面部)?(了|啦|吧|啊|呀|一下)*$"
+)
+KEEP_ON = re.compile(r"(别|別|不要|不用)(停|取消|结束|結束|关|關)")
 RECORD = re.compile(r"(录|学)(一个|一下|个)?(新)?(动作)|看我(做|的)|跟我学|重新录|重录")
 REDO = re.compile(r"重录|重新录|再录")
 DISCARD = re.compile(r"(不要|删掉|丢掉|算了).*(这个|刚才)|不存了")
@@ -72,7 +80,7 @@ def looks_garbled(text: str) -> bool:
 
 @dataclass(slots=True)
 class Command:
-    kind: str  # stop, record, play_draft, save, ask_name, discard, play, list
+    kind: str  # stop, unfollow, record, play_draft, save, ask_name, discard, play, list
     name: str = ""
 
 
@@ -84,6 +92,10 @@ def parse(text: str, library: list[str], has_draft: bool) -> Command | None:
     said = _strip(text)
     if not said:
         return None
+    if STOP_FIRST.match(said):
+        return Command("stop")
+    if UNFOLLOW.search(said) and len(said) <= 16:
+        return None if KEEP_ON.search(said) else Command("unfollow")
     if any(word in said for word in STOP_WORDS) and len(said) <= 6:
         return Command("stop")
     match = SAVE.search(said)

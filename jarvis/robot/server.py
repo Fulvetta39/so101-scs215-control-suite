@@ -30,7 +30,7 @@ from .see_act import SeeActLoop, directions_to_joints
 from .tictactoe import TicTacToe
 from .watcher import WatchRunner, find_perception_python
 from .commands import MOTION_JOINTS, Command, CommandRunner, looks_garbled, parse, short_error
-from .voice import VoiceError, VoiceService
+from .voice import Intent, VoiceError, VoiceService
 
 LOGGER = logging.getLogger(__name__)
 
@@ -383,6 +383,11 @@ async def voice(
     quick = parse(said, library, has_draft)
     if quick is not None and quick.kind == "stop":
         return {"heard": said, "reply": await asyncio.to_thread(runtime.commands.run, quick), "command": "stop"}
+    if quick is not None and quick.kind == "unfollow":
+        reply, command = await asyncio.to_thread(_act, runtime, Intent("stop_looking", ""))
+        if runtime.voice is not None:
+            runtime.voice.remember(said, reply)
+        return {"heard": said, "reply": reply, "command": command}
     if quick is not None:
         await asyncio.to_thread(_quiet_follow, runtime)
     # Nor does playing back what was just recorded: the model kept asking "which one?".
@@ -660,7 +665,7 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
                 threading.Thread(
                     target=search_for_face,
                     args=(follower, commands.move_and_wait),
-                    kwargs={"stopped": lambda: bool(runtime.arm.status().get("stopped")), "level": commands.level},
+                    kwargs={"stopped": lambda: not follower.wanted or bool(runtime.arm.status().get("stopped")), "level": commands.level},
                     daemon=True,
                 ).start()
                 return "我找找你在哪。", "follow"

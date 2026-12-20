@@ -132,3 +132,24 @@ def test_search_gives_up_and_comes_back(tmp_path: Path) -> None:
     at, _moves, move, visible = _camera((170.0, 0.0))
     assert not search_for_face(follower, move, visible=visible, look_time_s=0.01)
     assert at == {"shoulder_pan": 0.0, "wrist_flex": 0.0}
+
+
+def test_stop_tracking_ends_the_following_without_locking_the_arm(monkeypatch, tmp_path: Path) -> None:
+    server, client = _server(monkeypatch, tmp_path)
+    with client:
+        runtime = client.app.state.runtime
+        runtime.face_follow = follower = FaceFollower(tmp_path, lambda: server._busy(runtime))
+        answer = client.post("/api/voice", data={"text": "停止追踪吧"}).json()
+        assert answer["command"] == "unfollow" and not follower.wanted
+        assert not runtime.arm.status()["stopped"]
+        assert client.post("/api/voice", data={"text": "停"}).json()["command"] == "stop"
+        assert runtime.arm.status()["stopped"]
+
+
+def test_stop_tracking_during_a_search_is_not_undone_by_its_end(tmp_path: Path) -> None:
+    from jarvis.robot.face_follow import search_for_face
+
+    follower = FaceFollower(tmp_path, lambda: False)
+    search_for_face(follower, lambda offsets: follower.pause(), visible=lambda: False,
+                    stopped=lambda: not follower.wanted, look_time_s=0.01)
+    assert not follower.wanted and not follower.searching

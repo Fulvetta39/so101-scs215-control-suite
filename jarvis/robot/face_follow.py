@@ -197,4 +197,5 @@ def search_for_face(
         return False
     finally:
         follower.searching = False
-        follower.resume()
+        if follower.wanted:  # "停止追踪" may have come in meanwhile
+            follower.resume()
