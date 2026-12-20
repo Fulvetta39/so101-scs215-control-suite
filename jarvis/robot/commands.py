@@ -63,7 +63,8 @@ def short_error(exc: BaseException | str) -> str:
             return f"{which}舵机没有回应，机械臂已停下。"
     if "timed out" in text.lower() or "timeout" in text.lower():
         return "网络超时，请再说一次。"
-    if len(text) > 40 or any("a" <= c.lower() <= "z" for c in text[:20]):
+    longest = 100 if isinstance(exc, RobotError) else 40  # ours say what to do, and may need two sentences
+    if len(text) > longest or any("a" <= c.lower() <= "z" for c in text[:20]):
         return "出错了，已停下。"
     return text
 

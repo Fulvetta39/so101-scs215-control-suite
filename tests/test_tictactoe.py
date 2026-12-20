@@ -684,6 +684,21 @@ def test_paper_moved_between_the_looks_keeps_the_old_pose(game, monkeypatch) -> 
     assert again.next_look["elbow_flex"] == pytest.approx(new["elbow_flex"])  # no need to place the arm again
 
 
+def test_the_pen_may_go_further_past_the_sheet_on_the_near_side() -> None:
+    corners, _ = corner_poses(Geometry(to_degrees))
+    sheet = Sheet(corners, to_degrees)
+    middle = (sheet.width / 2, sheet.height / 2)
+    past = {}
+    for name, spot in (("top", (middle[0], -30.0)), ("bottom", (middle[0], sheet.height + 30.0))):
+        past[name] = sheet._reach(spot) < sheet._reach(middle)
+        if past[name]:
+            sheet.pose(*spot, 0.0)
+        else:
+            with pytest.raises(RobotError, match="范围"):
+                sheet.pose(*spot, 0.0)
+    assert sorted(past.values()) == [False, True]
+
+
 def test_a_test_cross_is_only_drawn_where_the_camera_sees(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     blank = np.full((480, 800), 190, np.uint8)

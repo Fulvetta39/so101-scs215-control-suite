@@ -9,7 +9,7 @@ import pytest
 from jarvis.robot.commands import Command, CommandRunner, parse
 from jarvis.robot.config import load_settings
 from jarvis.robot.imitation import HandSample
-from jarvis.robot.robot import ArmController
+from jarvis.robot.robot import ArmController, RobotError
 from jarvis.robot.skills import SkillStore, SkillTeacher
 from jarvis.robot.voice import VoiceService
 from jarvis.robot.watcher import WatchRunner, python_command
@@ -315,6 +315,8 @@ def test_short_error_hides_driver_text() -> None:
     assert short_error(raw) == "1 号舵机没有回应，机械臂已停下。"
     assert short_error("还在做上一个动作，请稍等。") == "还在做上一个动作，请稍等。"
     assert short_error(ValueError("Unexpected token in JSON at position 3")) == "出错了，已停下。"
+    advice = "从旧姿势看，没找到棋盘。棋盘要有外框、完整露出来，手别挡着。挪一下纸再来一次，新姿势我记着。"
+    assert short_error(RobotError(advice)) == advice
 
 
 def test_directions_map_to_verified_signs() -> None:

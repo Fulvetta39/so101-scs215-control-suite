@@ -71,6 +71,7 @@ PAPER_MOVED_MM = 5.0  # the pen dragged the paper along
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
 MAX_SHIFT_MM = 50.0  # a pen that moved further has to be calibrated again
+NEARER = 0.30  # the same toward the arm, where it reaches easily
 OUTSIDE = 0.10  # how far past the sheet (share of its size) the pen may go
 
 LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
@@ -234,7 +235,9 @@ class Sheet:
 
     def pose(self, x: float, y: float, height_mm: float, spare_mm: float = 0.0, flatter_deg: float = 0.0) -> dict[str, float]:
         u, v = x / self.width, y / self.height
-        du, dv = OUTSIDE + spare_mm / self.width, OUTSIDE + spare_mm / self.height
+        edge = (min(self.width, max(0.0, x)), min(self.height, max(0.0, y)))
+        most = NEARER if self._reach((x, y)) < self._reach(edge) - 0.003 else OUTSIDE
+        du, dv = most + spare_mm / self.width, most + spare_mm / self.height
         if not (-du <= u <= 1 + du and -dv <= v <= 1 + dv):
             raise RobotError("棋盘超出标定的范围了，请往中间挪一点。")
         w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
@@ -326,6 +329,10 @@ class Sheet:
             frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
             go((x1, y1, LIFT_MM), TOUCH_MM_S * 2)
         return frames
+
+
+def _square(middle, side: float) -> list[list[float]]:
+    return [[middle[0] + (u - 0.5) * side, middle[1] + (v - 0.5) * side] for u, v in UNIT]
 
 
 def centre(cell: int) -> tuple[float, float]:
@@ -801,6 +808,29 @@ class TicTacToe:
                     note(f"{told}别动手臂，看着画面挪纸，我等你。")
             time.sleep(0.3)
 
+    def _in_view(self, corners) -> bool:
+        """Is this area of the sheet in the picture, and not behind the gripper?"""
+        to_picture = np.linalg.inv(_homography(self.image, self.sheet.outline()))
+        hidden = cv2.convexHull(np.float32(GRIPPER))
+        spots = [(u, v) for u in np.linspace(0, 1, 13) for v in np.linspace(0, 1, 13)]
+        seen = _through(to_picture, _through(_homography(UNIT, np.asarray(corners).tolist()), spots))
+        return bool(np.all((seen > 0.0) & (seen < 1.0))) and all(
+            cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in seen
+        )
+
+    def _in_reach(self, corners) -> bool:
+        try:
+            self._plan(self.sheet, np.asarray(corners).tolist(), GRID[:4])
+            return True
+        except RobotError:
+            return False
+
+    def _seen_spots(self) -> list[list[float]]:
+        """Places on the sheet from the middle of the picture outward."""
+        shares = [(u, v) for u in np.linspace(0.15, 0.85, 15) for v in np.linspace(0.1, 0.8, 15)]
+        shares.sort(key=lambda p: math.hypot(p[0] - 0.5, (p[1] - 0.33) * 0.6))
+        return _through(_homography(self.image, self.sheet.outline()), shares).tolist()
+
     def _check_place(self) -> None:
         """Every cell in view and within reach? Else say which way to slide the paper, and how far."""
         sheet = self.sheet
@@ -810,23 +840,7 @@ class TicTacToe:
         slope = np.stack([sheet._ground(*(middle + d)) - step for d in ((1, 0), (0, 1))], axis=1)
         out = np.linalg.solve(slope, step)
         out /= np.linalg.norm(out)  # on the sheet, straight away from the arm
-        to_picture = np.linalg.inv(_homography(self.image, sheet.outline()))
-        hidden = cv2.convexHull(np.float32(GRIPPER))
-
-        def in_view(at) -> bool:
-            spots = [(u, v) for u in np.linspace(0, 1, 13) for v in np.linspace(0, 1, 13)]
-            seen = _through(to_picture, _through(_homography(UNIT, at.tolist()), spots))
-            return bool(np.all((seen > 0.0) & (seen < 1.0))) and all(
-                cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in seen
-            )
-
-        def in_reach(at) -> bool:
-            try:
-                self._plan(sheet, at.tolist(), GRID[:4])
-                return True
-            except RobotError:
-                return False
-
+        in_view, in_reach = self._in_view, self._in_reach
         if not in_view(board):
             for far in range(10, 80, 5):
                 if in_view(board + out * far):
@@ -883,21 +897,15 @@ class TicTacToe:
     def _free_spot(self, picture: np.ndarray) -> list[float] | None:
         """Blank paper for a test cross: the middle, or a place not nearer the gripper."""
         sheet = self.sheet
-        place = _homography(UNIT, self._middle(sheet, OWN_BOARD_MM))
-        spots = [_through(place, [centre(c)])[0].tolist() for c in (4, 0, 1, 2, 3, 5, 6, 7, 8)]
+        x, y = sheet.width / 2, sheet.height / 2
+        third = OWN_BOARD_MM / 3
+        spots = [[x + i * third, y + j * third] for i, j in ((0, 0), (-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1))]
         near = sheet._reach(spots[0]) - 0.01
+        spots = [s for s in spots if sheet._reach(s) >= near] + self._seen_spots()
         lines = _lines_on_sheet(_thin_lines(picture), _homography(self.image, sheet.outline()))
-        to_picture = np.linalg.inv(_homography(self.image, sheet.outline()))
-        hidden = cv2.convexHull(np.float32(GRIPPER))
-
-        def in_view(spot) -> bool:  # a higher or lower viewing pose may not show the whole sheet
-            around = _through(to_picture, [[spot[0] + a, spot[1] + b] for a in (-15, 0, 15) for b in (-15, 0, 15)])
-            return bool(np.all((around > 0.0) & (around < 1.0))) and all(
-                cv2.pointPolygonTest(hidden, (float(x), float(y)), False) < 0 for x, y in around
-            )
-
         for spot in spots:
-            if in_view(spot) and sheet._reach(spot) >= near and (np.abs(lines - spot).max(axis=1) < 15.0).sum() < 20:
+            around = _square(spot, 30.0)  # the viewing pose may not show the whole sheet
+            if (np.abs(lines - spot).max(axis=1) < 15.0).sum() < 20 and self._in_view(around) and self._in_reach(around):
                 return spot
         return None
 
@@ -957,9 +965,15 @@ class TicTacToe:
                     raise RobotError("这个位置笔够不到，请把棋盘挪近一点。")
         return frames
 
-    def _middle(self, sheet: Sheet, side: float) -> list[list[float]]:
-        x, y = (sheet.width - side) / 2, (sheet.height - side) / 2
-        return [[x + u * side, y + v * side] for u, v in UNIT]
+    def _own_board(self) -> list[list[float]]:
+        """Where the arm draws a board itself: as large as can be seen and reached."""
+        middle = [self.sheet.width / 2, self.sheet.height / 2]
+        for side in np.arange(OWN_BOARD_MM, BOARD_MM[0] - 1, -5.0):
+            for spot in [middle, *self._seen_spots()]:
+                board = _square(spot, float(side))
+                if self._in_view(board) and self._in_reach(board):
+                    return board
+        raise RobotError("从看棋盘的姿势看，放不下一个棋盘。")
 
     def _require_ready(self) -> None:
         missing = self.missing()
@@ -1043,7 +1057,7 @@ class TicTacToe:
         self._require_ready()
         note("我在纸上方空走一遍，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(cross(4), 20.0, self._middle(self.sheet, OWN_BOARD_MM))
+        self.draw(cross(4), 20.0, self._own_board())
         return "走完了。位置大致在纸中间就可以试画。"
 
     def test_cross(self, note) -> str:
@@ -1057,9 +1071,7 @@ class TicTacToe:
         spot = self._free_spot(before)
         if spot is None:
             return "纸上没有空地方了，换一张白纸再试画。"
-        x, y = spot
-        half = OWN_BOARD_MM / 2
-        self.draw(cross(4), board=[[x + (2 * u - 1) * half, y + (2 * v - 1) * half] for u, v in UNIT])
+        self.draw(cross(4), board=_square(spot, OWN_BOARD_MM))
         raised = self._ease_off(spot)
         miss = self._learn(before, spot)
         if raised and (miss is None or miss <= MISS_MM):
@@ -1074,7 +1086,7 @@ class TicTacToe:
         self._require_ready()
         note("我来画棋盘，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(GRID, board=self._middle(self.sheet, OWN_BOARD_MM))
+        self.draw(GRID, board=self._own_board())
         return "棋盘画好了。"
 
     def start(self, me_first: bool, note) -> str:
