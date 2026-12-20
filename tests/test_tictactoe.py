@@ -99,6 +99,26 @@ def test_every_stroke_is_pulled_toward_the_arm_and_an_x_stays_in_its_cell() -> N
                 assert max(np.hypot(*(t[:2] - centre)) for t in down) < 0.5 * 0.034
 
 
+def test_pen_settles_then_lands_already_moving_toward_the_arm() -> None:
+    geometry = Geometry(to_degrees)
+    sheet = Sheet(corner_poses(geometry)[0], to_degrees)
+    for cell in range(9):
+        tips = [geometry.tip(f)[:3] for f in sheet.strokes(board_at(turn=20), ttt.cross(cell), 0.0)]
+        landings = 0
+        still = 0
+        for a, b in zip(tips, tips[1:]):
+            step = np.hypot(*b[:2]) - np.hypot(*a[:2])
+            if np.linalg.norm(b - a) < 1e-5:
+                still += 1
+            elif b[2] < a[2] - 1e-4 and b[2] < 0.0095:  # coming down, near the paper
+                assert step < -0.0001
+                landings += still >= 10
+                still = 0
+            elif b[2] > a[2] + 1e-4 or b[2] > 0.0095:
+                still = still if b[2] < a[2] - 1e-4 else 0
+        assert landings == 2
+
+
 def test_corners_that_are_not_a_sheet_are_refused() -> None:
     corners, _ = corner_poses(Geometry(to_degrees))
     with pytest.raises(RobotError, match="四个角"):

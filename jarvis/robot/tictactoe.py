@@ -32,6 +32,8 @@ LIFT_MM = 25.0
 STROKE_MM_S = 30.0
 TOUCH_MM_S = 15.0
 TRAVEL_MM_S = 80.0
+ENTRY_MM = 10.0  # the last stretch down is a slope, already moving along the stroke
+SETTLE_S = 0.5  # hover before going down: the servos trail the command by a good few mm
 START_CLEARANCE_MM = 5.0
 MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 30.0
 MARK_HALF = 0.36  # half a stroke of an X, in cells
@@ -200,9 +202,10 @@ class Sheet:
     def outline(self) -> list[list[float]]:
         return [[u * self.width, v * self.height] for u, v in UNIT]
 
-    def pose(self, x: float, y: float, height_mm: float) -> dict[str, float]:
+    def pose(self, x: float, y: float, height_mm: float, spare_mm: float = 0.0) -> dict[str, float]:
         u, v = x / self.width, y / self.height
-        if not (-OUTSIDE <= u <= 1 + OUTSIDE and -OUTSIDE <= v <= 1 + OUTSIDE):
+        du, dv = OUTSIDE + spare_mm / self.width, OUTSIDE + spare_mm / self.height
+        if not (-du <= u <= 1 + du and -dv <= v <= 1 + dv):
             raise RobotError("棋盘超出标定的范围了，请往中间挪一点。")
         w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
         seed = {j: sum(k * c[j] for k, c in zip(w, self.corners)) for j in JOINTS}
@@ -235,7 +238,8 @@ class Sheet:
 
         A mark is a (u0, v0, u1, v1) line or a (u, v) centre of an X, in board
         units. Every stroke is pulled toward the arm: pushed away, the pen
-        swivels in the gripper.
+        swivels in the gripper. For the same reason the pen never comes straight
+        down: it leans outward, so pressing it down alone makes the tip skid away.
         """
         place = _homography(UNIT, board)
         half = MARK_HALF / 3 * sum(math.dist(board[i], board[(i + 1) % 4]) for i in range(4)) / 4
@@ -254,12 +258,18 @@ class Sheet:
             start = at if at is not None else to
             steps = max(1, math.ceil(math.dist(start, to) / speed * RATE_HZ))
             for i in range(1, steps + 1):
-                frames.append(self.pose(*(a + (b - a) * i / steps for a, b in zip(start, to))))
+                frames.append(self.pose(*(a + (b - a) * i / steps for a, b in zip(start, to)), spare_mm=ENTRY_MM))
             at = to
 
         for ends in segments:
             (x0, y0), (x1, y1) = sorted(ends, key=self._reach, reverse=True)
-            go((x0, y0, up), TRAVEL_MM_S)
+            back = ENTRY_MM / max(math.dist((x0, y0), (x1, y1)), 1e-6)
+            xe, ye = x0 + (x0 - x1) * back, y0 + (y0 - y1) * back
+            self.pose(x0, y0, trim_mm)  # the mark itself must lie on the sheet
+            go((xe, ye, up), TRAVEL_MM_S)
+            frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
+            go((xe, ye, trim_mm + ENTRY_MM), TOUCH_MM_S * 2)
+            frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
             go((x0, y0, trim_mm), TOUCH_MM_S)
             go((x1, y1, trim_mm), STROKE_MM_S)
             go((x1, y1, up), TOUCH_MM_S * 2)
