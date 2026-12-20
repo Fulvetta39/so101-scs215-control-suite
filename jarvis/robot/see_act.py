@@ -23,6 +23,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .sums import asks_sum, with_sum
+
 LOGGER = logging.getLogger(__name__)
 
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
@@ -274,7 +276,7 @@ class SeeActLoop:
             name = call.function.name
             LOGGER.info("see_act step %d: %s %s", step + 1, name, {k: v for k, v in args.items()})
             if name not in ("move", "aim", "follow_finger"):
-                return say or "好了。"
+                return with_sum(task, say) or "好了。"
             centered_note = ""
             if name == "follow_finger":
                 measured = self.pointing() if self.pointing else {"found": False}
@@ -341,7 +343,7 @@ _GESTURE = re.compile(r"(比的|比了|比个|比個|比划|比劃|手势|手勢
 
 def is_pointing_task(task: str) -> bool:
     """"看看我指的地方" yes; "我比的数字几" no."""
-    return bool(_POINTING.search(task)) and not _GESTURE.search(task)
+    return bool(_POINTING.search(task)) and not _GESTURE.search(task) and not asks_sum(task)
 
 
 def _tip(measured: dict) -> tuple[float, float] | None:
