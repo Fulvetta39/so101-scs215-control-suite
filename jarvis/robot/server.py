@@ -111,9 +111,6 @@ def build_runtime(settings: Settings) -> Runtime:
     runtime.teacher = SkillTeacher(arm, SkillStore(settings.robot.skills_file))
     runtime.watcher = WatchRunner(settings.root)
     runtime.commands = CommandRunner(arm, runtime.teacher, runtime.watcher)
-    runtime.game = TicTacToe(
-        arm, runtime.teacher, camera.jpeg, settings.robot.skills_file.parent / "tictactoe.json"
-    )
 
     try:
         camera.start()
@@ -126,6 +123,12 @@ def build_runtime(settings: Settings) -> Runtime:
     except Exception as exc:
         runtime.startup_errors.append(f"机械臂连接失败：{exc}")
         LOGGER.exception("Robot startup failed")
+
+    # After connecting: the saved corners only make sense with the arm's own
+    # units per degree, which come from its calibration.
+    runtime.game = TicTacToe(
+        arm, runtime.teacher, camera.jpeg, settings.robot.skills_file.parent / "tictactoe.json"
+    )
 
     if settings.robot.face_follow and settings.robot.backend != "mock":
         runtime.face_follow = FaceFollower(settings.root, lambda: _busy(runtime))

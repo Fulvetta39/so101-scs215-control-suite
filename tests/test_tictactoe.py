@@ -361,3 +361,19 @@ def test_wrong_corners_can_be_replaced_one_by_one_or_cleared(game, monkeypatch) 
     game.forget()
     assert game.status()["corners"] == [False] * 4 and game.missing()
     game.arm.finish_guiding()
+
+
+def test_saved_corners_are_read_after_the_arm_is_connected(monkeypatch, tmp_path: Path) -> None:
+    from jarvis.robot import server
+    from jarvis.robot.config import load_settings
+
+    config = tmp_path / "server.toml"
+    config.write_text('[robot]\nbackend = "mock"\nposes_file = "p.json"\nskills_file = "s.json"\n[camera]\nbackend = "demo"\n[llm]\nenabled = false\n', encoding="utf-8")
+    connected = []
+    connect = server.ArmController.connect
+    monkeypatch.setattr(server.ArmController, "connect", lambda arm: (connect(arm), connected.append(1)))
+    real = server.TicTacToe
+    monkeypatch.setattr(server, "TicTacToe", lambda *args: (connected or pytest.fail("too early")) and real(*args))
+    runtime = server.build_runtime(load_settings(config))
+    assert runtime.game is not None
+    runtime.arm.disconnect()
