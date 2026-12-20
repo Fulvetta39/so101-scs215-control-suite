@@ -583,6 +583,45 @@ def test_a_pen_pressed_into_the_paper_is_raised_but_never_lowered(game, monkeypa
     game.arm.backend.send_positions = send
 
 
+def test_height_is_corrected_where_it_was_wrong(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    sheet = game.sheet
+    out = lambda mm: min(([95.0, float(y)] for y in range(0, 190)), key=lambda s: abs(sheet._reach(s) * 1000 - sheet.middle - mm))
+    far, near = out(30), out(-30)
+    height = lambda spot: game.trim_mm + sheet.height_at(sheet._reach(spot) * 1000)
+    low = height(near)
+    assert game._change_height(6.0, far) == pytest.approx(6.0, abs=0.3)
+    assert height(near) == pytest.approx(low, abs=0.3)
+    assert game._change_height(-3.0, near) == pytest.approx(-3.0, abs=0.3)
+    assert height(far) == pytest.approx(low + 6.0, abs=0.4)
+    again = TicTacToe(game.arm, game.teacher, game.frame, game.path)
+    assert again.tilt == game.tilt and again.sheet.tilt == tuple(game.tilt)
+    tips = [sheet.geometry.tip(f)[2] * 1000 for f in sheet._strokes(
+        [[60, 60], [130, 60], [130, 130], [60, 130]], [ttt.centre(4)], game.trim_mm, 0.0)]
+    assert max(tips) - min(tips) == pytest.approx(ttt.LIFT_MM, abs=4.5)  # the tilt within one cross
+
+
+@pytest.mark.parametrize("tries, words", [(1, False), (2, False), (9, True)])
+def test_a_cross_that_hardly_shows_is_drawn_again_lower(game, monkeypatch, tries, words) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(game, "_play", jump(game.arm))
+    heights, notes = [], []
+
+    def draw(lines) -> None:
+        cell = next(c for c in range(9) if ttt.cross(c) == lines)
+        heights.append(game.trim_mm + min(game.tilt))
+        if len(heights) >= tries:
+            game.crosses.append(drawn_cell(game, cell))
+
+    monkeypatch.setattr(game, "draw", draw)
+    said = game.start(True, notes.append)
+    assert "该你了" in said and game.playing and game.board.count("X") == 1
+    assert len(heights) == min(tries, 2) and any("再描一遍" in n for n in notes) == (tries > 1)
+    assert tries == 1 or heights[1] < heights[0]
+    assert ("帮我描一下" in said) == words
+
+
 def test_a_sagging_arm_is_brought_exactly_to_the_viewing_pose(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     sag = {"shoulder_lift": 3.0, "elbow_flex": -2.5}  # degrees short of wherever it is sent

@@ -42,7 +42,11 @@ MARK_HALF = 0.38  # half a stroke of an X, in cells
 CROSS_LEAN = math.radians(50)  # between a stroke of an X and the line to the arm's base
 HANDS_OFF_S = 1.5
 INK_ADDED = 0.015  # share of a cell's middle that must turn dark to be a new mark
+CROSS_INK = 0.05  # a whole cross is about 0.1, a few dots from a pen held too high 0.025
 CELL_PX = 100
+TILT_AT_MM = (-30.0, 0.0, 30.0)  # nearer, middle, further than the middle of the sheet
+LOWER_MM = 3.0  # for another try where the pen did not write
+MAX_TILT_MM = 12.0
 # Measured on the real camera 2026-12-20: a thin pen line is 0.55-0.82 of the
 # paper's brightness, blank paper never below 0.97.
 DARK = 0.9
@@ -216,6 +220,12 @@ class Sheet:
         self.geometry, self.width, self.height = fit_sheet(corners, to_degrees)
         self.tips = [self.geometry.tip(c) for c in corners]
         self.shift = (0.0, 0.0)  # mm (outward, left) added because the pen moved in the gripper
+        self.tilt = (0.0, 0.0, 0.0)  # mm, at TILT_AT_MM
+        self.middle = self._reach((self.width / 2, self.height / 2)) * 1000.0
+
+    def height_at(self, reach_mm: float) -> float:
+        """Pen height correction: the arm sags more the further it reaches."""
+        return float(np.interp(reach_mm - self.middle, TILT_AT_MM, self.tilt))
 
     def outline(self) -> list[list[float]]:
         return [[u * self.width, v * self.height] for u, v in UNIT]
@@ -286,7 +296,6 @@ class Sheet:
                 segments += self._cross(_through(place, [mark])[0], half)
             else:
                 segments.append(_through(place, [mark[:2], mark[2:]]).tolist())
-        up = trim_mm + LIFT_MM
         frames: list[dict[str, float]] = []
         at = None
 
@@ -295,8 +304,9 @@ class Sheet:
             start = at if at is not None else to
             steps = max(1, math.ceil(math.dist(start, to) / speed * RATE_HZ))
             for i in range(1, steps + 1):
-                x, y, z = (a + (b - a) * i / steps for a, b in zip(start, to))
-                frames.append(self.pose(x, y, z, ENTRY_MM, flatter * (z - trim_mm) / LIFT_MM))
+                x, y, above = (a + (b - a) * i / steps for a, b in zip(start, to))
+                paper = trim_mm + self.height_at(self._reach((x, y)) * 1000.0)
+                frames.append(self.pose(x, y, paper + above, ENTRY_MM, flatter * above / LIFT_MM))
             at = to
 
         for ends in segments:
@@ -304,15 +314,15 @@ class Sheet:
             back = ENTRY_LEAD_MM / max(math.dist((x0, y0), (x1, y1)), 1e-6)
             xe, ye = x0 + (x0 - x1) * back, y0 + (y0 - y1) * back
             self.pose(x0, y0, trim_mm)  # the mark itself must lie on the sheet
-            go((xe, ye, up), TRAVEL_MM_S)
+            go((xe, ye, LIFT_MM), TRAVEL_MM_S)
             frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
-            go((xe, ye, trim_mm + ENTRY_MM), TOUCH_MM_S * 2)
+            go((xe, ye, ENTRY_MM), TOUCH_MM_S * 2)
             frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
-            go((x0, y0, trim_mm), TOUCH_MM_S)
-            go((x1, y1, trim_mm), STROKE_MM_S)
+            go((x0, y0, 0.0), TOUCH_MM_S)
+            go((x1, y1, 0.0), STROKE_MM_S)
             # Lifting at once cut the end off every stroke: an X came out as a V.
             frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
-            go((x1, y1, up), TOUCH_MM_S * 2)
+            go((x1, y1, LIFT_MM), TOUCH_MM_S * 2)
         return frames
 
 
@@ -558,6 +568,7 @@ class TicTacToe:
         self.image: list[list[float]] | None = None  # where the camera sees the sheet's corners
         self.seen_board: list[list[float]] | None = None  # the board in the last picture
         self.trim_mm = START_CLEARANCE_MM
+        self.tilt = [0.0, 0.0, 0.0]
         self.shift = [0.0, 0.0]  # see Sheet.shift; learned from where marks really land
         self.sheet: Sheet | None = None  # set while the four corners make sense
         self.problem: str | None = None  # why they do not
@@ -581,6 +592,9 @@ class TicTacToe:
             out, left = (float(v) for v in saved.get("shift_mm", (0.0, 0.0)))
             if math.hypot(out, left) <= MAX_SHIFT_MM:  # false for nan too
                 self.shift = [out, left]
+            tilt = [float(v) for v in saved.get("tilt_mm", (0.0, 0.0, 0.0))]
+            if len(tilt) == 3 and all(abs(v) <= MAX_TILT_MM for v in tilt):
+                self.tilt = tilt
             self._fit()
         except FileNotFoundError:
             pass
@@ -593,12 +607,13 @@ class TicTacToe:
             try:
                 self.sheet = Sheet(self.corners, self.arm.to_degrees)
                 self.sheet.shift = tuple(self.shift)
+                self.sheet.tilt = tuple(self.tilt)
             except (RobotError, np.linalg.LinAlgError) as exc:
                 self.problem = str(exc) if isinstance(exc, RobotError) else "这四个角连不成一张长方形的纸"
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm, "shift_mm": self.shift}
+        saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm, "shift_mm": self.shift, "tilt_mm": self.tilt}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(saved, indent=1), encoding="utf-8")
         for tries in range(10):
@@ -650,6 +665,7 @@ class TicTacToe:
             self.corners = [pose if k == int(what) else c for k, c in enumerate(self.corners)]
             self.trim_mm = max(self.trim_mm, START_CLEARANCE_MM)  # the height may have changed
             self.shift = [0.0, 0.0]  # the new corners include however the pen sits now
+            self.tilt = [0.0, 0.0, 0.0]
             self._fit()
         self.playing = False
         self._save()
@@ -665,6 +681,7 @@ class TicTacToe:
         self.corners = [None] * 4
         self.look = self.image = self.seen_board = None
         self.trim_mm = START_CLEARANCE_MM
+        self.tilt = [0.0, 0.0, 0.0]
         self.shift = [0.0, 0.0]
         self.playing = False
         self._fit()
@@ -871,21 +888,39 @@ class TicTacToe:
         trace: list[tuple[np.ndarray, np.ndarray]] = []  # pen tip (commanded, real), mm
 
         def watch(command, real) -> None:
-            trace.append(tuple(sheet.geometry.tip(p)[:3] * 1000.0 for p in (command, real)))
+            sent, got = (sheet.geometry.tip(p)[:3] * 1000.0 for p in (command, real))
+            level = np.array([0.0, 0.0, sheet.height_at(float(np.hypot(*sent[:2])) - self.shift[0])])
+            trace.append((sent - level, got - level))
 
         # In one go: a new motion starts from where the sagging arm really is, lower.
         self._play(frames + self._rise(frames[-1]), watch)
         self._to_look()
         self.pressed = pressed_mm(trace) if len(lines) == 1 else None
 
-    def _ease_off(self) -> float:
+    def _change_height(self, delta_mm: float, spot) -> float:
+        """Move the pen up (+) or down at this distance from the arm, and little elsewhere.
+
+        One height for all failed: raised for the far row, the pen no longer
+        reached the paper in the near one. Returns the change at the spot.
+        """
+        reach = self.sheet._reach(spot) * 1000.0
+        before = self.trim_mm + self.sheet.height_at(reach)
+        at = reach - self.sheet.middle
+        share = np.array([np.interp(at, TILT_AT_MM, unit) for unit in np.eye(3)])
+        tilt = np.array(self.tilt) + delta_mm * share / float(share @ share)
+        self.trim_mm = round(min(MAX_TRIM_MM, max(MIN_TRIM_MM, self.trim_mm + float(tilt[1]))), 1)
+        self.tilt = [round(float(v), 1) for v in np.clip(tilt - tilt[1], -MAX_TILT_MM, MAX_TILT_MM)]
+        self.sheet.tilt = tuple(self.tilt)
+        self._save()
+        change = self.trim_mm + self.sheet.height_at(reach) - before
+        LOGGER.info("Pen %.1f mm higher at reach %.0f; height %.1f, tilt %s", change, reach, self.trim_mm, self.tilt)
+        return change
+
+    def _ease_off(self, spot) -> float:
         """Raise the pen if the paper pushed the arm up; never lowers it."""
         if self.pressed is None or self.pressed <= PRESS_MM + 1.0:
             return 0.0
-        before = self.trim_mm
-        self.trim_mm = round(min(MAX_TRIM_MM, before + min(6.0, self.pressed - PRESS_MM)), 1)
-        self._save()
-        return self.trim_mm - before
+        return self._change_height(min(6.0, self.pressed - PRESS_MM), spot)
 
     def _plan(self, sheet: Sheet, board, lines, extra_mm: float = 0.0) -> list[dict[str, float]]:
         frames = sheet.strokes(board, lines, self.trim_mm + extra_mm)
@@ -930,7 +965,7 @@ class TicTacToe:
         x, y = spot
         half = OWN_BOARD_MM / 2
         self.draw(cross(4), board=[[x + (2 * u - 1) * half, y + (2 * v - 1) * half] for u, v in UNIT])
-        raised = self._ease_off()
+        raised = self._ease_off(spot)
         miss = self._learn(before, spot)
         if raised and (miss is None or miss <= MISS_MM):
             return f"笔压得太重，我抬高了 {raised:.0f} 毫米，再试画一个。"
@@ -1001,41 +1036,43 @@ class TicTacToe:
         note("轮到我了，手先离开")
         time.sleep(HANDS_OFF_S)
         self._read()  # where the board lies now, after the hand has gone
-        before = self._photo()
-        was = np.array(self._board_on_sheet(self.sheet))
-        place = _homography(UNIT, was.tolist())
-        wanted = _through(place, [centre(cell)])[0].tolist()
-        cell_mm = math.dist(*_through(place, [centre(0), centre(1)]))
-        try:
-            self.draw(cross(cell))
-        except Exception:
-            self.playing = False  # half a cross on the paper: this board is spoiled
-            raise
-        self.board[cell] = "X"
-        self._ease_off()
-        try:
-            seen = self._read()
-        except RobotError:
-            if self.arm.stopped:
-                raise
-            return self._result() or "我下好了，可是现在看不全棋盘。你接着画，画好说“我下好了”，我再找一遍。"
-        moved = float(np.linalg.norm(np.array(self._board_on_sheet(self.sheet)) - was, axis=1).mean())
-        LOGGER.info("The board lies %.1f mm from where it was before the stroke", moved)
-        drawn = seen[cell] - self.paper[cell] > INK_ADDED
-        if moved > PAPER_MOVED_MM:  # says nothing about the pen: nothing to learn from it
-            if not drawn:
-                self.playing = False
-                return "画的时候纸动了，叉没落在格子里。请把纸贴住，换一张空棋盘，我们重新来。"
-            miss = None
-        else:
+        for again in (False, True):
+            before = self._photo()
+            was = np.array(self._board_on_sheet(self.sheet))
+            place = _homography(UNIT, was.tolist())
+            wanted = _through(place, [centre(cell)])[0].tolist()
+            cell_mm = math.dist(*_through(place, [centre(0), centre(1)]))
             try:
-                miss = self._learn(before, wanted)
-            except RobotError:
-                self.playing = False
+                self.draw(cross(cell))
+            except Exception:
+                self.playing = False  # half a cross on the paper: this board is spoiled
                 raise
-        if miss is not None and miss > cell_mm / 2:
-            self.playing = False
-            return f"我的叉画偏了 {miss:.0f} 毫米，已经自己改过来了。换一张空棋盘，我们重新来。"
+            self.board[cell] = "X"
+            raised = self._ease_off(wanted)
+            try:
+                seen = self._read()
+            except RobotError:
+                if self.arm.stopped:
+                    raise
+                return self._result() or "我下好了，可是现在看不全棋盘。你接着画，画好说“我下好了”，我再找一遍。"
+            moved = float(np.linalg.norm(np.array(self._board_on_sheet(self.sheet)) - was, axis=1).mean())
+            added = seen[cell] - self.paper[cell]
+            drawn = added > CROSS_INK
+            LOGGER.info("Cross in cell %d: ink %.3f; the board moved %.1f mm", cell, added, moved)
+            if moved <= PAPER_MOVED_MM and not again:  # else it says nothing about the pen
+                try:
+                    miss = self._learn(before, wanted)
+                except RobotError:
+                    self.playing = False
+                    raise
+                if miss is not None and miss > cell_mm / 2:
+                    self.playing = False
+                    return f"我的叉画偏了 {miss:.0f} 毫米，已经自己改过来了。换一张空棋盘，我们重新来。"
+            if drawn or again:
+                break
+            if not raised:
+                self._change_height(-LOWER_MM, wanted)
+            note("这一笔没画清楚，我再描一遍，手先别过来")
         self.paper = seen
         ended = self._result()
         faint = "" if drawn else "我这一笔好像没画清楚，麻烦你帮我描一下。"
