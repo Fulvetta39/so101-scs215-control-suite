@@ -61,7 +61,7 @@ SYSTEM = """你是“小贾”，一台放在桌上的 SO101 机械臂，摄像�
 - 问的是手本身（比了几根手指、比的数字几、什么手势、手里拿着什么）：手在画面里就直接看手回答（finish），不要转；手不完整就用 aim 对准手。
 - 只有用户说“看我指的方向/地方”时，才是要你顺着手指去找：第一步必须用 follow_finger（一般 30～40 度），不要自己判断手指朝哪边（人的右边在画面里是左边，很容易弄反）。转完手离开画面是正常的；如果还没看到被指的那片桌面，可以再 follow_finger 一次（程序会沿用上次测到的方向），或者用 move 微调，直到看到被指的东西。follow_finger 已经包含了低头。还没看到被指的东西时，用 follow_finger 继续沿这个方向转；看到了再用 aim 对准。被指的东西在手指延长线上，转过去后就在画面中间附近，不要去挑画面边上的东西。
 - 每步的 say 用一句很短的简体中文口语，说你在干什么（会显示给用户），finish 的 say 是最终回答，一两句，适合朗读。
-- 画面下边中间露出来的白色夹爪和它夹着的笔是你自己身上的，不是桌上的东西，没问到就不用提。
+- 画面下边中间露出来的白色夹爪和它夹着的笔是你自己身上的，不是桌上的东西，没问到就不用提。它会挡住画面下边：东西只露出一点、像是被夹爪挡住时，用 look_down 10～15 度，它就会往上移露出来；不要当作没看到，也不要转去别处找。
 - 不要编造画面里没有的东西；看不清就说看不清。
 - 用户说的“我”是用户本人，“你”是你（小贾）。回答时用“你”称呼用户、用“我”称呼自己，不要把用户说成“我”。"""
 
@@ -140,6 +140,7 @@ class SeeActLoop:
         move: Callable[[dict], None],
         stopped: Callable[[], bool],
         pointing: Callable[[], dict] | None = None,
+        angles: Callable[[], tuple[float, float]] | None = None,
         max_steps: int = 10,
         settle_s: float = 0.5,
     ):
@@ -150,6 +151,7 @@ class SeeActLoop:
         self.move = move
         self.stopped = stopped
         self.pointing = pointing
+        self.angles = angles  # real (shoulder_pan, wrist_flex) in degrees
         self.max_steps = max_steps
         self.settle_s = settle_s
         self.state = SeeActState()
@@ -205,31 +207,47 @@ class SeeActLoop:
         if on_done:
             on_done(final)
 
+    def _look_along_finger(self, task: str) -> str:
+        from .point_look import NO_FINGER, PointLook
+
+        measured = self.pointing()
+        if not measured.get("found"):
+            return NO_FINGER
+        self._add("step", "顺着你的手指看过去")
+        if self.angles is not None:
+            start = self.angles()
+
+            def turned() -> tuple[float, float]:
+                now = self.angles()
+                return now[0] - start[0], now[1] - start[1]
+
+            return PointLook(self, measured, turned).run(task) or "已经停下了。"
+        # No joint readings: trust the commands.
+        total, move = [0.0, 0.0], self.move
+
+        def counted(offsets: dict) -> None:
+            move(offsets)
+            total[0] += offsets.get("shoulder_pan", 0.0)
+            total[1] += offsets.get("wrist_flex", 0.0)
+
+        self.move = counted
+        try:
+            return PointLook(self, measured, lambda: (total[0], total[1])).run(task) or "已经停下了。"
+        finally:
+            self.move = move
+
     def run(self, task: str) -> str:
         finger: tuple[float, float] | None = None  # last measured image direction
         LOGGER.info("see_act task: %s", task)
-        first_note = ""
         if self.pointing and is_pointing_task(task):
-            # Don't leave the first turn to the model: it confuses the person's
-            # right with image right. Measure and turn along the finger first.
-            measured = self.pointing()
-            if measured.get("found"):
-                finger = (float(measured["dx"]), float(measured["dy"]))
-                offsets, first_note = finger_offsets(finger, 35, _tip(measured))
-                self._add("step", "顺着你的手指看过去")
-                if offsets:
-                    self.move(offsets)
-                    time.sleep(self.settle_s)
-                first_note = f"（程序已经先{first_note}这是转过去之后的画面。）"
-            else:
-                first_note = "（程序没测到手指在指方向。）"
+            return self._look_along_finger(task)
         messages: list[dict] = [
             {"role": "system", "content": SYSTEM},
             {
                 "role": "user",
                 "content": [
                     self._image(),
-                    {"type": "text", "text": f"用户说：{task}{first_note}\n当前关节：{self.pose()}"},
+                    {"type": "text", "text": f"用户说：{task}\n当前关节：{self.pose()}"},
                 ],
             },
         ]
@@ -314,6 +332,7 @@ PAN_DEG_PER_WIDTH = 55.0
 FLEX_DEG_PER_HEIGHT = 35.0
 AIM_GAIN = 0.85
 CENTER_TOLERANCE = 0.08  # fraction of the image
+CLEAR_VIEW_Y = 0.38  # objects go a little above the middle: the gripper hides the lower part
 
 
 _POINTING = re.compile(r"(指的|指着|指著|指向|指过去|指過去|指这|指這|指那|手指|我指|[这這那]个方向|[这這那]個方向|[这這那]边|[这這那]邊)")
@@ -359,14 +378,14 @@ def finger_offsets(direction: tuple[float, float], degrees, tip: tuple[float, fl
     )
 
 
-def aim_offsets(args: dict) -> tuple[dict[str, float], str]:
+def aim_offsets(args: dict, centre_y: float = 0.5) -> tuple[dict[str, float], str]:
     """Image position (0..1000) of the target -> joint offsets that centre it."""
     try:
         x = min(1000.0, max(0.0, float(args.get("x")))) / 1000.0
         y = min(1000.0, max(0.0, float(args.get("y")))) / 1000.0
     except (TypeError, ValueError):
         return {}, "没有给出位置。"
-    dx, dy = x - 0.5, y - 0.5
+    dx, dy = x - 0.5, y - centre_y
     if abs(dx) < CENTER_TOLERANCE and abs(dy) < CENTER_TOLERANCE:
         return {}, "目标已经在画面中央。"
     offsets: dict[str, float] = {}

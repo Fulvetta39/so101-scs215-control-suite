@@ -13,7 +13,7 @@ import logging
 import time
 from typing import Any, Callable
 
-from .see_act import _image_part, aim_offsets
+from .see_act import CLEAR_VIEW_Y, _image_part, aim_offsets
 
 LOGGER = logging.getLogger(__name__)
 
@@ -22,7 +22,8 @@ TILTS = (35.0, 10.0)  # + = look down: the desk first, then higher up
 MAX_AIMS = 3
 
 SYSTEM = """你是机械臂“小贾”的眼睛，图片是腕部摄像头现在的画面。判断用户要找的东西在不在画面里，然后调用 report。
-- 只有真的看见了才算 visible=true；被遮住大半、看不清、只是有点像，都算 false，宁可漏掉也不要认错。
+- 只有真的看见了才算 visible=true；看不清、只是有点像，都算 false，宁可漏掉也不要认错。
+- 被你自己的夹爪挡住一部分，但露出来的部分认得出就是它，也算 true，x、y 给露出部分的位置。
 - 用户说了颜色、大小等特征时，必须符合才算。
 - 可见时给出它中心的位置 x、y（0～1000，左上角 0,0，右下角 1000,1000）；有好几个时选最清楚的一个。
 - where 用一句很短的简体中文说它在什么旁边或什么上面，只写画面里看得到的，例如“在键盘右边”。
@@ -131,7 +132,7 @@ class ObjectFinder:
     def _centre(self, target: str, seen: dict) -> dict | None:
         """Aim at it and look again; None means the first sighting was wrong."""
         for _ in range(MAX_AIMS):
-            offsets, _note = aim_offsets(seen)
+            offsets, _note = aim_offsets(seen, CLEAR_VIEW_Y)
             if not offsets:
                 return seen
             self._turn(offsets)

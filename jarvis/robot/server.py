@@ -417,6 +417,10 @@ def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
             commands.home = runtime.arm.positions()
         commands.move_and_wait(offsets)
 
+    def view_angles() -> tuple[float, float]:
+        now = runtime.arm.positions()
+        return tuple(runtime.arm.to_degrees(j, now[j]) for j in ("shoulder_pan", "wrist_flex"))
+
     return SeeActLoop(
         runtime.voice.client,
         llm.vision_model,
@@ -425,6 +429,7 @@ def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
         move=move,
         stopped=lambda: runtime.arm.stopped,
         pointing=lambda: measure_pointing(runtime.settings.root),
+        angles=view_angles,
     )
 
 

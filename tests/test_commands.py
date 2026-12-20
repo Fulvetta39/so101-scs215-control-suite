@@ -195,7 +195,7 @@ def test_see_act_moves_then_answers() -> None:
     moves = []
     loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
                       stopped=lambda: False, settle_s=0)
-    assert loop.run("看看我指的地方") == "桌上有一个红色方块。"
+    assert loop.run("看看桌上有什么") == "桌上有一个红色方块。"
     assert moves == [{"shoulder_pan": 40.0, "wrist_flex": 30.0}, {"wrist_flex": 15.0}]
     images = sum(1 for m in sent[-1] if isinstance(m.get("content"), list)
                  for part in m["content"] if part.get("type") == "image_url")
@@ -318,19 +318,12 @@ def test_turn_lands_on_the_line_the_finger_draws() -> None:
     assert finger_offsets((0.198, 0.98), 35, (0.5, 0.4))[0]["shoulder_pan"] < 15
 
 
-def test_pointing_task_turns_along_the_finger_before_asking_the_model() -> None:
-    from jarvis.robot.see_act import SeeActLoop, is_pointing_task
+def test_pointing_tasks_are_told_apart() -> None:
+    from jarvis.robot.see_act import is_pointing_task
 
     assert is_pointing_task("看看我手指的这个方向桌上有什么")
     assert is_pointing_task("我指的地方有什么")
     assert not is_pointing_task("我手指比的数字几")
-    client, sent = _fake_vision([("finish", {"say": "那边有一本书。"})])
-    moves = []
-    loop = SeeActLoop(client, "vl", frame=lambda: b"jpg", pose=lambda: "pose", move=moves.append,
-                      stopped=lambda: False, pointing=lambda: {"found": True, "dx": -0.4, "dy": 0.9}, settle_s=0)
-    assert loop.run("看看我手指的这个方向桌上有什么") == "那边有一本书。"
-    assert moves and moves[0]["shoulder_pan"] < 0
-    assert "程序已经先" in sent[0][1]["content"][1]["text"]
 
 
 def test_hand_teach_then_name_it_by_voice(monkeypatch, tmp_path: Path) -> None:

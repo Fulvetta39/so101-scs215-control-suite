@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from jarvis.robot.find import PANS, TILTS, ObjectFinder
+from jarvis.robot.see_act import CLEAR_VIEW_Y
 
 LIMITS = {"shoulder_pan": (-75.0, 75.0), "wrist_flex": (-60.0, 45.0)}
 
@@ -53,11 +54,13 @@ def test_finds_and_centres_an_object_anywhere_on_the_desk() -> None:
     for at in [(0, 5), (60, 30), (-60, 30), (25, 40), (-75, 12)]:
         world = World(at)
         assert world.find() == "找到杯子了，在键盘右边。", at
-        assert abs(world.pose["shoulder_pan"] - at[0]) < 5 and abs(world.pose["wrist_flex"] - at[1]) < 5, at
+        x = 0.5 + (at[0] - world.pose["shoulder_pan"]) / 55
+        y = 0.5 + (at[1] - world.pose["wrist_flex"]) / 35
+        assert abs(x - 0.5) < 0.1 and abs(y - CLEAR_VIEW_Y) < 0.1, at  # above the gripper
 
 
 def test_in_view_already_means_no_sweep() -> None:
-    world = World((0, 0))
+    world = World((0, -4))
     world.find()
     assert world.moves == []
 
