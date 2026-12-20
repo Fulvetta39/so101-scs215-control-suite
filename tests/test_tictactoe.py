@@ -320,16 +320,31 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
         said = game.human_moved(quiet)
     assert "我赢了" in said
     assert len(strokes[-1][0]) == 4  # the line through three
-    assert "没有在下棋" in game.human_moved(quiet)
+    assert "换一张空棋盘" in game.human_moved(quiet)  # the old board is still lying there
 
 
 def test_a_used_board_is_refused(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
     monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
-    game.circles.append(3)
+    game.circles += [3, 7]
     assert "换一张空棋盘" in game.start(False, lambda _t: None)
     assert not game.playing
+
+
+@pytest.mark.parametrize("begin", ["start", "start me first", "moved"])
+def test_a_circle_drawn_before_the_game_began_is_the_first_move(game, monkeypatch, begin) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
+    monkeypatch.setattr(game, "draw", lambda lines: game.crosses.append(
+        drawn_cell(game, next(c for c in range(9) if ttt.cross(c) == lines))))
+    game.circles.append(3)
+    quiet = lambda _t: None
+    said = game.human_moved(quiet) if begin == "moved" else game.start(begin != "start", quiet)
+    assert "该你了" in said and game.playing
+    assert sorted(game.board) == [""] * 7 + ["O", "X"]
+    assert drawn_cell(game, game.board.index("O")) == 3
 
 
 def test_page_and_voice_reach_the_game(monkeypatch, tmp_path: Path) -> None:

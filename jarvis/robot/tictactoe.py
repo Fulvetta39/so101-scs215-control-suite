@@ -35,7 +35,7 @@ TRAVEL_MM_S = 80.0
 ENTRY_MM = 10.0  # the last stretch down is a slope, already moving along the stroke
 SETTLE_S = 0.5  # hover before going down: the servos trail the command by a good few mm
 START_CLEARANCE_MM = 5.0
-MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 45.0
+MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 60.0
 MARK_HALF = 0.38  # half a stroke of an X, in cells
 CROSS_LEAN = math.radians(50)  # between a stroke of an X and the line to the arm's base
 HANDS_OFF_S = 1.5
@@ -837,9 +837,14 @@ class TicTacToe:
         self.paper = self._look()
         sheet = self.sheet
         self._plan(sheet, self._board_on_sheet(sheet), GRID[:4])  # every cell within reach?
-        if new_marks([0.0] * 9, self.paper, self.board):
-            return "棋盘上好像已经有东西了，请换一张空棋盘，再说“下井字棋”。"
+        there = new_marks([0.0] * 9, self.paper, self.board)
+        if len(there) > 1:
+            return "棋盘上已经有好几个记号了，请换一张空棋盘，再说“下井字棋”。"
         self.playing = True
+        if there:  # the person did not wait for us to look at the empty board
+            self.board[there[0]] = "O"
+            note("看到你先画了一个圈")
+            return self._my_turn(note)
         if me_first:
             return self._my_turn(note)
         return "你先下，画圈。画好把手拿开，说“我下好了”。"
@@ -847,7 +852,7 @@ class TicTacToe:
     def human_moved(self, note) -> str:
         self._require_ready()
         if not self.playing:
-            return "现在没有在下棋，说“下井字棋”就开始。"
+            return self.start(False, note)  # they drew first and only then spoke up
         note("我看看你下在哪")
         seen = self._look()
         fresh = new_marks(self.paper, seen, self.board)
