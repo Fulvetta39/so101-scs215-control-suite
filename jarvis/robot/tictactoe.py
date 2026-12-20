@@ -29,7 +29,7 @@ LOGGER = logging.getLogger(__name__)
 
 RATE_HZ = 30.0
 LIFT_MM = 25.0
-STROKE_MM_S = 30.0
+STROKE_MM_S = 20.0
 TOUCH_MM_S = 15.0
 TRAVEL_MM_S = 80.0
 ENTRY_MM = 10.0  # the last stretch down is a slope, already moving along the stroke
@@ -48,6 +48,8 @@ SHEET_MM = (100.0, 330.0)  # sides of a sheet that makes sense as a play area
 DESK_SPREAD = 0.01  # m; the sheet lies on the desk the arm stands on
 BOARD_MM = (50.0, 160.0)  # side of a board that can be read and drawn on
 OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
+PRESS_MM = 1.5  # how far the arm may be pushed up by the paper while drawing
+BACK_DEG = 4.0  # how exactly the arm has to return to the viewing pose
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MAX_SHIFT_MM = 50.0  # a pen that moved further has to be calibrated again
 OUTSIDE = 0.06  # how far past the sheet (share of its size) the pen may go
@@ -284,6 +286,8 @@ class Sheet:
             frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
             go((x0, y0, trim_mm), TOUCH_MM_S)
             go((x1, y1, trim_mm), STROKE_MM_S)
+            # Lifting at once cut the end off every stroke: an X came out as a V.
+            frames.extend([frames[-1]] * round(SETTLE_S * RATE_HZ))
             go((x1, y1, up), TOUCH_MM_S * 2)
         return frames
 
@@ -457,6 +461,28 @@ def find_new_mark(before: np.ndarray, after: np.ndarray, to_sheet: np.ndarray, w
     return best
 
 
+def pressed_mm(trace) -> float | None:
+    """How far the paper held the pen tip above where it was sent, in mm.
+
+    Compared with the hover just above, where the arm only sags.
+    """
+    if not trace:
+        return None
+    sent = np.array([a for a, _ in trace])
+    real = np.array([b for _, b in trace])
+    height = sent[:, 2] - sent[:, 2].min()
+    lag = real - sent
+    down, hover = height < 1.5, np.abs(height - ENTRY_MM) < 1.5
+    if down.sum() < 3 or hover.sum() < 3:
+        return None
+    pressed = float(np.median(lag[down, 2]) - np.median(lag[hover, 2]))
+    LOGGER.info(
+        "Pen: held up %.1f mm; on the paper (forward, left) sent %s real %s",
+        pressed, np.round(np.ptp(sent[down, :2], axis=0)), np.round(np.ptp(real[down, :2], axis=0)),
+    )
+    return pressed
+
+
 def same_order(corners, before):
     """Start the corner list where `before` did, so cells keep their numbers."""
     turns = [corners[k:] + corners[:k] for k in range(4)]
@@ -489,6 +515,7 @@ class TicTacToe:
         self.problem: str | None = None  # why they do not
         self.board = [""] * 9
         self.playing = False
+        self.pressed: float | None = None  # see pressed_mm, for the last mark
         self.paper: list[float] = [0.0] * 9  # ink seen after the last move
         self._load()
 
@@ -606,10 +633,10 @@ class TicTacToe:
 
     # Motion
 
-    def _play(self, frames: list[dict[str, float]]) -> None:
+    def _play(self, frames: list[dict[str, float]], watch=None) -> None:
         if self.arm.stopped:
             raise RobotError("已经停下了。")
-        self.teacher.play("下棋", 1.0, _skill={"rate_hz": RATE_HZ, "frames": frames})
+        self.teacher.play("下棋", 1.0, _skill={"rate_hz": RATE_HZ, "frames": frames, "watch": watch})
 
     def _look(self) -> list[float]:
         """Go to the viewing pose, find the board again, read the ink in its cells."""
@@ -680,7 +707,40 @@ class TicTacToe:
         frames = self._plan(sheet, board or self._board_on_sheet(sheet), lines, extra_mm)
         if self.arm.grip_goal is None and not self.arm.grip()["held"]:
             raise RobotError("夹爪里没有笔，请先放好笔。")
-        self._play([self.look, *frames, self.look])
+        self._play([self.look, self.look])
+        time.sleep(self.settle_s)
+        viewing = self.arm.positions()
+        trace: list[tuple[np.ndarray, np.ndarray]] = []  # pen tip (commanded, real), mm
+
+        def watch(command, real) -> None:
+            trace.append(tuple(sheet.geometry.tip(p)[:3] * 1000.0 for p in (command, real)))
+
+        self._play(frames, watch)
+        self._back_to(viewing)
+        self.pressed = pressed_mm(trace) if len(lines) == 1 else None
+
+    def _back_to(self, viewing: dict[str, float]) -> None:
+        """Return to the viewing pose and make sure of it: a servo that gave up
+        under load stays down until it gets a fresh start from where it is."""
+        off: dict[str, float] = {}
+        for _ in range(3):
+            self._play([self.look, self.look])
+            time.sleep(self.settle_s)
+            now = self.arm.positions()
+            off = {j: round(self.arm.to_degrees(j, now[j] - viewing[j]), 1) for j in JOINTS if j != "gripper"}
+            if max(abs(v) for v in off.values()) <= BACK_DEG:
+                return
+            LOGGER.warning("Not back at the viewing pose, off by %s degrees", off)
+        raise RobotError("手臂没能抬回看棋盘的位置，请检查供电，或者先停下看看有没有卡住。")
+
+    def _ease_off(self) -> float:
+        """Raise the pen if the paper pushed the arm up; never lowers it."""
+        if self.pressed is None or self.pressed <= PRESS_MM + 1.0:
+            return 0.0
+        before = self.trim_mm
+        self.trim_mm = round(min(MAX_TRIM_MM, before + min(6.0, self.pressed - PRESS_MM)), 1)
+        self._save()
+        return self.trim_mm - before
 
     def _plan(self, sheet: Sheet, board, lines, extra_mm: float = 0.0) -> list[dict[str, float]]:
         frames = sheet.strokes(board, lines, self.trim_mm + extra_mm)
@@ -725,7 +785,10 @@ class TicTacToe:
         x, y = spot
         half = OWN_BOARD_MM / 2
         self.draw(cross(4), board=[[x + (2 * u - 1) * half, y + (2 * v - 1) * half] for u, v in UNIT])
+        raised = self._ease_off()
         miss = self._learn(before, spot)
+        if raised and (miss is None or miss <= MISS_MM):
+            return f"笔压得太重，我抬高了 {raised:.0f} 毫米，再试画一个。"
         if miss is None:
             return "我没看到画出来的叉。没碰到纸就点“低一点”，再试画。"
         if miss > MISS_MM:
@@ -796,6 +859,7 @@ class TicTacToe:
             self.playing = False  # half a cross on the paper: this board is spoiled
             raise
         self.board[cell] = "X"
+        self._ease_off()
         try:
             miss = self._learn(before, wanted)
         except RobotError:

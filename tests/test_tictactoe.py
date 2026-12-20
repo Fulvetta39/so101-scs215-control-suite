@@ -300,7 +300,7 @@ def drawn_cell(game, cell: int) -> int:
 def test_plays_a_whole_game(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames: None)
+    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
     strokes = []
 
     def draw(lines, extra_mm=0.0, board=None):
@@ -326,7 +326,7 @@ def test_plays_a_whole_game(game, monkeypatch) -> None:
 def test_a_used_board_is_refused(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames: None)
+    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
     game.circles.append(3)
     assert "换一张空棋盘" in game.start(False, lambda _t: None)
     assert not game.playing
@@ -366,7 +366,7 @@ def test_page_and_voice_reach_the_game(monkeypatch, tmp_path: Path) -> None:
         client.post("/api/tictactoe/hold", json={})
         assert client.post("/api/tictactoe/image", json={"points": PIXELS}).json()["ready"]
         runtime.game.frame, runtime.game.settle_s = paper, 0.0
-        monkeypatch.setattr(runtime.game, "_play", lambda frames: None)
+        monkeypatch.setattr(runtime.game, "_play", lambda frames, watch=None: None)
         assert server._act(runtime, Intent("play_tictactoe", "", {"first": "user"}))[1] == "see_act"
         runtime.see_act._thread.join(timeout=20)
         state = client.get("/api/tictactoe").json()
@@ -423,7 +423,7 @@ def moved_pen(game, monkeypatch, out_mm: float, left_mm: float, board=False):
             cv2.line(picture, *[tuple(int(v) for v in e) for e in np.round(ends)], 120, 2, cv2.LINE_AA)
         return cv2.imencode(".jpg", picture)[1].tobytes()
 
-    def play(frames):
+    def play(frames, watch=None):
         sheet = game.sheet
         corners = np.array([t[:2] for t in sheet.tips])
         table = ttt._homography(corners * 1000, sheet.outline())
@@ -461,7 +461,7 @@ def test_a_pen_that_moved_is_corrected_from_where_the_test_cross_lands(game, mon
 def test_a_pen_that_misses_the_paper_changes_nothing(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
-    monkeypatch.setattr(game, "_play", lambda frames: None)
+    monkeypatch.setattr(game, "_play", lambda frames, watch=None: None)
     game.seen = lambda: cv2.imencode(".jpg", np.full((480, 800), 190, np.uint8))[1].tobytes()
     assert "低一点" in game.test_cross(lambda _t: None)
     assert game.shift == [0.0, 0.0]
@@ -477,3 +477,43 @@ def test_a_cross_in_the_wrong_cell_ends_the_game_and_the_next_one_is_right(game,
     drawn.clear()  # a fresh board
     assert "该你了" in game.start(True, quiet)
     assert game.playing
+
+
+def test_a_pen_pressed_into_the_paper_is_raised_but_never_lowered(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    send, read = game.arm.backend.send_positions, game.arm.backend.get_positions
+    sheet = game.sheet
+    paper_mm = 11.0  # the paper is this much higher than calibrated
+
+    def real():  # the paper holds the pen tip up
+        pose = read()
+        tip = sheet.geometry.tip(pose)
+        low = min(t[2] for t in sheet.tips) + paper_mm / 1000
+        return sheet.geometry.solve(np.array([*tip[:2], low, tip[3]]), pose) if tip[2] < low else pose
+
+    game.arm.backend.get_positions = real
+    game.seen = lambda: cv2.imencode(".jpg", np.full((480, 800), 190, np.uint8))[1].tobytes()
+    game.where = None
+    assert game.trim_mm == 5.0
+    assert "抬高" in game.test_cross(lambda _t: None)
+    assert game.trim_mm == pytest.approx(5.0 + 6.0 - ttt.PRESS_MM, abs=0.7)
+    raised = game.trim_mm
+    assert "没看到" in game.test_cross(lambda _t: None)  # light enough now
+    assert game.trim_mm == raised
+    game.arm.backend.send_positions = send
+
+
+def test_the_arm_tries_again_when_it_is_not_back_at_the_viewing_pose(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    plays = []
+    monkeypatch.setattr(game, "_play", lambda frames, watch=None: plays.append(frames))
+    viewing = dict(game.look)
+    drooping = {**viewing, "elbow_flex": viewing["elbow_flex"] + 15}
+    seen = iter([drooping, viewing])
+    monkeypatch.setattr(game.arm, "positions", lambda: next(seen))
+    game._back_to(viewing)
+    assert len(plays) == 2
+    monkeypatch.setattr(game.arm, "positions", lambda: drooping)
+    with pytest.raises(RobotError, match="抬回"):
+        game._back_to(viewing)

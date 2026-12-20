@@ -365,6 +365,7 @@ class SkillTeacher:
         if not math.isfinite(speed) or not 0.1 <= speed <= 1.0:
             raise RobotError("回放速度必须在 0.1 到 1.0 之间。")
         skill = _skill if _skill is not None else self.store.load(name)
+        watch = skill.get("watch")  # called with (commanded, real) positions on the way
         arm = self.arm
         frames = [{j: arm.clamp_position(j, f[j]) for j in JOINTS} for f in skill["frames"]]
         rate = float(skill.get("rate_hz", RECORD_RATE_HZ))
@@ -411,6 +412,8 @@ class SkillTeacher:
                 command = self._limited_step(command, target, max_deg_per_s, period)
                 self._tick(command, period)
                 ticks += 1
+                if watch is not None and ticks % 3 == 0:
+                    watch(command, arm.backend.get_positions())
                 if position >= total and all(abs(command[j] - frames[-1][j]) < 1e-6 for j in JOINTS):
                     break
                 if ticks > limit_ticks:
