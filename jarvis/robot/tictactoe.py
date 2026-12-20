@@ -36,8 +36,8 @@ ENTRY_MM = 10.0  # the last stretch down is a slope, already moving along the st
 SETTLE_S = 0.5  # hover before going down: the servos trail the command by a good few mm
 START_CLEARANCE_MM = 5.0
 MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 30.0
-MARK_HALF = 0.36  # half a stroke of an X, in cells
-CROSS_LEAN = math.radians(40)  # between a stroke of an X and the line to the arm's base
+MARK_HALF = 0.38  # half a stroke of an X, in cells
+CROSS_LEAN = math.radians(50)  # between a stroke of an X and the line to the arm's base
 HANDS_OFF_S = 1.5
 INK_ADDED = 0.015  # share of a cell's middle that must turn dark to be a new mark
 CELL_PX = 100
@@ -48,6 +48,8 @@ SHEET_MM = (100.0, 330.0)  # sides of a sheet that makes sense as a play area
 DESK_SPREAD = 0.01  # m; the sheet lies on the desk the arm stands on
 BOARD_MM = (50.0, 160.0)  # side of a board that can be read and drawn on
 OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
+MISS_MM = 3.0  # a mark this close to its place needs no correction
+MAX_SHIFT_MM = 50.0  # a pen that moved further has to be calibrated again
 OUTSIDE = 0.06  # how far past the sheet (share of its size) the pen may go
 
 LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
@@ -198,6 +200,7 @@ class Sheet:
         self.corners = corners
         self.geometry, self.width, self.height = fit_sheet(corners, to_degrees)
         self.tips = [self.geometry.tip(c) for c in corners]
+        self.shift = (0.0, 0.0)  # mm (outward, left) added because the pen moved in the gripper
 
     def outline(self) -> list[list[float]]:
         return [[u * self.width, v * self.height] for u, v in UNIT]
@@ -210,7 +213,9 @@ class Sheet:
         w = ((1 - u) * (1 - v), u * (1 - v), u * v, (1 - u) * v)
         seed = {j: sum(k * c[j] for k, c in zip(w, self.corners)) for j in JOINTS}
         target = sum(k * t for k, t in zip(w, self.tips))
-        target = target + np.array([0.0, 0.0, height_mm / 1000.0, 0.0])
+        out = target[:2] / np.linalg.norm(target[:2])
+        dx, dy = (self.shift[0] * out + self.shift[1] * np.array([-out[1], out[0]])) / 1000.0
+        target = target + np.array([dx, dy, height_mm / 1000.0, 0.0])
         return self.geometry.solve(target, seed)
 
     def _ground(self, x: float, y: float) -> np.ndarray:
@@ -221,6 +226,13 @@ class Sheet:
 
     def _reach(self, point) -> float:
         return float(np.linalg.norm(self._ground(*point)))
+
+    def miss(self, wanted, seen) -> tuple[float, float]:
+        """How far (outward, left) in mm a mark landed from where it was wanted."""
+        here = self._ground(*wanted)
+        off = (self._ground(*seen) - here) * 1000.0
+        out = here / np.linalg.norm(here)
+        return float(off @ out), float(off @ np.array([-out[1], out[0]]))
 
     def _cross(self, middle, half: float):
         """An X turned so that both of its strokes run toward the arm's base."""
@@ -368,7 +380,7 @@ def find_board(jpeg: bytes, to_sheet: np.ndarray) -> list[list[float]] | None:
     """
     grey = _grey(jpeg)
     h, w = grey.shape
-    lines = cv2.adaptiveThreshold(cv2.GaussianBlur(grey, (3, 3), 0), 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 9)
+    lines = cv2.adaptiveThreshold(cv2.GaussianBlur(grey, (3, 3), 0), 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 5)  # 9 missed the real board in half the pictures
     lines = cv2.morphologyEx(lines, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     contours, _ = cv2.findContours(lines, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
     best = None
@@ -414,6 +426,37 @@ def find_board(jpeg: bytes, to_sheet: np.ndarray) -> list[list[float]] | None:
     return corners
 
 
+def _thin_lines(grey: np.ndarray) -> np.ndarray:
+    """Pen lines on paper, not the broad dark shapes of the gripper and the pen."""
+    soft = cv2.GaussianBlur(grey, (3, 3), 0)
+    paper = cv2.morphologyEx(soft, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    return (soft < DARK * paper) & (paper > 0.6 * np.median(paper))
+
+
+def _lines_on_sheet(lines: np.ndarray, to_sheet: np.ndarray) -> np.ndarray:
+    h, w = lines.shape
+    y, x = np.nonzero(lines)
+    return _through(to_sheet, np.c_[x / w, y / h]) if len(x) else np.zeros((0, 2))
+
+
+def find_new_mark(before: np.ndarray, after: np.ndarray, to_sheet: np.ndarray, wanted) -> list[float] | None:
+    """Middle (mm on the sheet) of what was drawn between two grey pictures."""
+    old = cv2.dilate(_thin_lines(before).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    fresh = _thin_lines(after) & ~old
+    count, label = cv2.connectedComponents(cv2.dilate(fresh.astype(np.uint8), np.ones((13, 13), np.uint8)))
+    best, most = None, 40  # pixels; less is noise
+    for k in range(1, count):
+        spots = _lines_on_sheet(fresh & (label == k), to_sheet)
+        if len(spots) <= most:
+            continue
+        low, high = spots.min(axis=0), spots.max(axis=0)
+        middle = (low + high) / 2
+        if 6.0 <= max(high - low) <= 50.0 and math.dist(middle, wanted) <= MAX_SHIFT_MM:
+            best, most = middle.tolist(), len(spots)
+            LOGGER.info("New mark %.0f x %.0f mm at %s, wanted %s", *(high - low), np.round(middle), np.round(wanted))
+    return best
+
+
 def same_order(corners, before):
     """Start the corner list where `before` did, so cells keep their numbers."""
     turns = [corners[k:] + corners[:k] for k in range(4)]
@@ -441,6 +484,7 @@ class TicTacToe:
         self.image: list[list[float]] | None = None  # where the camera sees the sheet's corners
         self.seen_board: list[list[float]] | None = None  # the board in the last picture
         self.trim_mm = START_CLEARANCE_MM
+        self.shift = [0.0, 0.0]  # see Sheet.shift; learned from where marks really land
         self.sheet: Sheet | None = None  # set while the four corners make sense
         self.problem: str | None = None  # why they do not
         self.board = [""] * 9
@@ -459,6 +503,9 @@ class TicTacToe:
                 raise ValueError("bad pose")
             self.corners, self.look, self.image = corners, look, saved["image"]
             self.trim_mm = min(MAX_TRIM_MM, max(MIN_TRIM_MM, float(saved["trim_mm"])))
+            out, left = (float(v) for v in saved.get("shift_mm", (0.0, 0.0)))
+            if math.hypot(out, left) <= MAX_SHIFT_MM:  # false for nan too
+                self.shift = [out, left]
             self._fit()
         except FileNotFoundError:
             pass
@@ -470,12 +517,13 @@ class TicTacToe:
         if all(c is not None for c in self.corners):
             try:
                 self.sheet = Sheet(self.corners, self.arm.to_degrees)
+                self.sheet.shift = tuple(self.shift)
             except (RobotError, np.linalg.LinAlgError) as exc:
                 self.problem = str(exc) if isinstance(exc, RobotError) else "这四个角连不成一张长方形的纸"
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm}
+        saved = {"corners": self.corners, "look": self.look, "image": self.image, "trim_mm": self.trim_mm, "shift_mm": self.shift}
         temporary = self.path.with_suffix(".tmp")
         temporary.write_text(json.dumps(saved, indent=1), encoding="utf-8")
         temporary.replace(self.path)
@@ -519,6 +567,7 @@ class TicTacToe:
             # replace a wrong set one corner at a time.
             self.corners = [pose if k == int(what) else c for k, c in enumerate(self.corners)]
             self.trim_mm = max(self.trim_mm, START_CLEARANCE_MM)  # the height may have changed
+            self.shift = [0.0, 0.0]  # the new corners include however the pen sits now
             self._fit()
         self.playing = False
         self._save()
@@ -534,6 +583,7 @@ class TicTacToe:
         self.corners = [None] * 4
         self.look = self.image = self.seen_board = None
         self.trim_mm = START_CLEARANCE_MM
+        self.shift = [0.0, 0.0]
         self.playing = False
         self._fit()
         self._save()
@@ -584,6 +634,43 @@ class TicTacToe:
             raise RobotError("没找到棋盘。棋盘要有外框、完整露出来，手别挡着。")
         return [float(np.median(cell)) for cell in zip(*shots)]
 
+    def _photo(self) -> np.ndarray:
+        return np.mean([_grey(self.frame()) for _ in range(3)], axis=0).astype(np.uint8)
+
+    def _learn(self, before: np.ndarray, wanted) -> float | None:
+        """Compare the new mark with its place and aim the next one better.
+
+        Returns the miss in mm, or None when no new mark can be seen.
+        """
+        time.sleep(self.settle_s)
+        sheet = self.sheet
+        seen = find_new_mark(before, self._photo(), _homography(self.image, sheet.outline()), wanted)
+        if seen is None:
+            return None
+        out, left = sheet.miss(wanted, seen)
+        size = math.hypot(out, left)
+        if size > MISS_MM:
+            shift = [self.shift[0] - out, self.shift[1] - left]
+            if math.hypot(*shift) > MAX_SHIFT_MM:
+                raise RobotError("笔移位太多了，请固定好笔，重新标四个角。")
+            self.shift = shift
+            sheet.shift = tuple(shift)
+            self._save()
+        LOGGER.info("Mark landed %.1f mm outward, %.1f mm left of its place; shift now %s", out, left, np.round(self.shift, 1))
+        return size
+
+    def _free_spot(self, picture: np.ndarray) -> list[float] | None:
+        """Blank paper for a test cross: the middle, or a place not nearer the gripper."""
+        sheet = self.sheet
+        place = _homography(UNIT, self._middle(sheet, OWN_BOARD_MM))
+        spots = [_through(place, [centre(c)])[0].tolist() for c in (4, 0, 1, 2, 3, 5, 6, 7, 8)]
+        near = sheet._reach(spots[0]) - 0.01
+        lines = _lines_on_sheet(_thin_lines(picture), _homography(self.image, sheet.outline()))
+        for spot in spots:
+            if sheet._reach(spot) >= near and (np.abs(lines - spot).max(axis=1) < 15.0).sum() < 20:
+                return spot
+        return None
+
     def _board_on_sheet(self, sheet: Sheet) -> list[list[float]]:
         return _through(_homography(self.image, sheet.outline()), self.seen_board).tolist()
 
@@ -616,13 +703,34 @@ class TicTacToe:
 
     # Steps, each run in the background with `note` showing progress
 
-    def test_cross(self, note, extra_mm: float = 0.0) -> str:
-        """A cross in the middle of the calibrated area; no board needed."""
+    def rehearse(self, note) -> str:
+        """The test cross, 2 cm above the paper."""
+        self._require_ready()
+        note("我在纸上方空走一遍，手先离开")
+        time.sleep(HANDS_OFF_S)
+        self.draw(cross(4), 20.0, self._middle(self.sheet, OWN_BOARD_MM))
+        return "走完了。位置大致在纸中间就可以试画。"
+
+    def test_cross(self, note) -> str:
+        """A cross on blank paper; where it lands corrects the aim."""
         self._require_ready()
         note("我试画一个叉，手先离开")
         time.sleep(HANDS_OFF_S)
-        self.draw(cross(4), extra_mm, self._middle(self.sheet, OWN_BOARD_MM))
-        return "画完了。没碰到纸就点“低一点”，压得太重就点“高一点”。"
+        self._play([self.look, self.look])
+        time.sleep(self.settle_s)
+        before = self._photo()
+        spot = self._free_spot(before)
+        if spot is None:
+            return "纸上没有空地方了，换一张白纸再试画。"
+        x, y = spot
+        half = OWN_BOARD_MM / 2
+        self.draw(cross(4), board=[[x + (2 * u - 1) * half, y + (2 * v - 1) * half] for u, v in UNIT])
+        miss = self._learn(before, spot)
+        if miss is None:
+            return "我没看到画出来的叉。没碰到纸就点“低一点”，再试画。"
+        if miss > MISS_MM:
+            return f"落点偏了 {miss:.0f} 毫米，我已经自己改过来了，再试画一个确认。"
+        return "落点准了。线太淡就点“低一点”，压得太重就点“高一点”。"
 
     def draw_grid(self, note) -> str:
         self._require_ready()
@@ -678,13 +786,24 @@ class TicTacToe:
         cell = best_move(self.board)
         note("轮到我了，手先离开")
         time.sleep(HANDS_OFF_S)
+        before = self._photo()
+        place = _homography(UNIT, self._board_on_sheet(self.sheet))
+        wanted = _through(place, [centre(cell)])[0].tolist()
+        cell_mm = math.dist(*_through(place, [centre(0), centre(1)]))
         try:
             self.draw(cross(cell))
         except Exception:
             self.playing = False  # half a cross on the paper: this board is spoiled
             raise
         self.board[cell] = "X"
-        time.sleep(self.settle_s)
+        try:
+            miss = self._learn(before, wanted)
+        except RobotError:
+            self.playing = False
+            raise
+        if miss is not None and miss > cell_mm / 2:
+            self.playing = False
+            return f"我的叉画偏了 {miss:.0f} 毫米，已经自己改过来了。换一张空棋盘，我们重新来。"
         seen = self._read()
         drawn = seen[cell] - self.paper[cell] > INK_ADDED
         self.paper = seen

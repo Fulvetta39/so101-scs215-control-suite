@@ -406,3 +406,74 @@ def test_saved_corners_are_read_after_the_arm_is_connected(monkeypatch, tmp_path
     runtime = server.build_runtime(load_settings(config))
     assert runtime.game is not None
     runtime.arm.disconnect()
+
+
+def moved_pen(game, monkeypatch, out_mm: float, left_mm: float, board=False):
+    """A pen that sits elsewhere in the gripper than it did when calibrated,
+    drawing on paper the camera can see."""
+    ink_on_sheet = []
+    to_image = np.linalg.inv(TO_SHEET)
+
+    def seen():
+        picture = cv2.imdecode(np.frombuffer(paper(board=game.where), np.uint8), 0) if board else None
+        if picture is None:
+            picture = np.full((480, 800), 190, np.uint8)
+        for a, b in ink_on_sheet:
+            ends = ttt._through(to_image, [a, b]) * np.float64([800, 480])
+            cv2.line(picture, *[tuple(int(v) for v in e) for e in np.round(ends)], 120, 2, cv2.LINE_AA)
+        return cv2.imencode(".jpg", picture)[1].tobytes()
+
+    def play(frames):
+        sheet = game.sheet
+        corners = np.array([t[:2] for t in sheet.tips])
+        table = ttt._homography(corners * 1000, sheet.outline())
+        desk = np.mean([t[2] for t in sheet.tips]) * 1000
+        last = None
+        for frame in frames:
+            x, y, z, _ = sheet.geometry.tip(frame) * 1000
+            out = np.array([x, y]) / np.hypot(x, y)
+            x, y = np.array([x, y]) + out_mm * out + left_mm * np.array([-out[1], out[0]])
+            here = ttt._through(table, [[x, y]])[0] if z - desk < game.trim_mm + 1.5 else None
+            if last is not None and here is not None:
+                ink_on_sheet.append((last, here))
+            last = here
+
+    game.seen = seen
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(game, "_play", play)
+    return ink_on_sheet
+
+
+@pytest.mark.parametrize("out_mm, left_mm", [(-23, 2), (12, -9), (0, 0)])
+def test_a_pen_that_moved_is_corrected_from_where_the_test_cross_lands(game, monkeypatch, out_mm, left_mm) -> None:
+    calibrate(game, monkeypatch)
+    moved_pen(game, monkeypatch, out_mm, left_mm)
+    quiet = lambda _t: None
+    said = game.test_cross(quiet)
+    assert ("自己改过来了" in said) == (bool(out_mm) or bool(left_mm)), said
+    assert "落点准了" in game.test_cross(quiet)
+    assert game.shift == pytest.approx([-out_mm, -left_mm], abs=ttt.MISS_MM)
+    assert TicTacToe(game.arm, game.teacher, game.frame, game.path).shift == game.shift  # kept over a restart
+    calibrate(game, monkeypatch)
+    assert game.shift == [0.0, 0.0]
+
+
+def test_a_pen_that_misses_the_paper_changes_nothing(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    monkeypatch.setattr(ttt, "HANDS_OFF_S", 0.0)
+    monkeypatch.setattr(game, "_play", lambda frames: None)
+    game.seen = lambda: cv2.imencode(".jpg", np.full((480, 800), 190, np.uint8))[1].tobytes()
+    assert "低一点" in game.test_cross(lambda _t: None)
+    assert game.shift == [0.0, 0.0]
+
+
+def test_a_cross_in_the_wrong_cell_ends_the_game_and_the_next_one_is_right(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    game.where = board_at(150, 110, 80, 0)
+    drawn = moved_pen(game, monkeypatch, -23, 0, board=True)
+    quiet = lambda _t: None
+    assert "重新来" in game.start(True, quiet)
+    assert not game.playing
+    drawn.clear()  # a fresh board
+    assert "该你了" in game.start(True, quiet)
+    assert game.playing

@@ -499,7 +499,7 @@ def _game_step(runtime: Runtime, step: str, me_first: bool = False) -> tuple[str
         "tictactoe_moved": game.human_moved,
         "draw_tictactoe_board": game.draw_grid,
         "test": game.test_cross,
-        "rehearse": lambda note: game.test_cross(note, extra_mm=20.0),
+        "rehearse": game.rehearse,
     }[step]
 
     def done(final: str) -> None:
