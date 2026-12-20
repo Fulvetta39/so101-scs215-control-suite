@@ -664,6 +664,15 @@ def test_a_new_viewing_pose_keeps_the_calibration(game, monkeypatch) -> None:
     assert again.look == game.look and again.next_look is None and again.missing() is None
 
 
+def test_an_arm_that_sank_since_still_gets_the_pose_that_was_set(game, monkeypatch) -> None:
+    calibrate(game, monkeypatch)
+    _, new, _ = other_view(game, monkeypatch)
+    game.next_look = dict(new)
+    game.arm.backend.positions = {**new, "elbow_flex": new["elbow_flex"] + 9}
+    game.relook(lambda _t: None)
+    assert game.look["elbow_flex"] == pytest.approx(new["elbow_flex"])
+
+
 def test_paper_moved_between_the_looks_keeps_the_old_pose(game, monkeypatch) -> None:
     calibrate(game, monkeypatch)
     old, new, _ = other_view(game, monkeypatch, moved=20.0)

@@ -66,7 +66,7 @@ FIRST_INK = 0.04  # the opening circle has nothing to be compared with: no smudg
 # Where the gripper and the pen are in the picture from the viewing pose (shares).
 GRIPPER = [[0.27, 1.0], [0.34, 0.77], [0.40, 0.75], [0.42, 0.69], [0.48, 0.69], [0.54, 0.79], [0.66, 0.77], [0.74, 1.0]]
 VIEW_MM = (230.0, 160.0, 330.0)  # width of the picture on the table, to find a board in a pose not measured yet
-NEW_POSE_DEG = 5.0  # an arm this close to a pose is standing in it
+NEW_POSE_DEG = 12.0  # an arm this close to a pose is standing in it, sagging; it once sank 5 degrees
 PAPER_MOVED_MM = 5.0  # the pen dragged the paper along
 MISS_MM = 3.0  # a mark this close to its place needs no correction
 MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
