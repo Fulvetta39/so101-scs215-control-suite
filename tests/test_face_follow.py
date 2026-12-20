@@ -80,7 +80,12 @@ def test_voice_look_at_me_and_stop_looking(monkeypatch, tmp_path: Path) -> None:
             _, kind = server._act(runtime, Intent("look_at_me", "好", {}))
             assert kind == "follow" and follower.allowed()
             server._act(runtime, Intent("move", "好", {"offsets": {"turn_right": 10}}))
-            assert not follower.allowed()  # stays where it was sent for a while
+            assert not follower.allowed() and not follower.wanted  # stays there until asked back
+            server._act(runtime, Intent("look_at_me", "好", {}))
+            assert follower.allowed()
+            monkeypatch.setattr(runtime.commands, "perform", lambda frames: None)
+            server._act(runtime, Intent("perform_motion", "好", {"keyframes": []}))
+            assert follower.wanted  # a nod does not end the following
         finally:
             follower.stop()
 

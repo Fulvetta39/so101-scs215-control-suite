@@ -4,8 +4,8 @@ The midterm demo's face tracker runs as a child process (perception venv) and
 sends small corrections to /api/servo/smooth, plus the live preview on port
 8768. This module owns that process and the gate in front of the endpoint:
 corrections are ignored (and smooth tracking stopped) whenever 小贾 is busy,
-was told not to look, or has just been sent somewhere and should stay there for
-a while. The tracker itself never knows; it simply keeps proposing.
+was told not to look, or was sent somewhere ("向左转", "看看那边"), where it
+stays until it is asked to look at the person again. The tracker itself never knows; it simply keeps proposing.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ TRACKER_ARGS = [
 ]
 
 STAY_AFTER_MOTION_S = 3.0  # after a gesture that returns home
-STAY_AFTER_LOOK_S = 60.0  # after "向左转"/"看看那边": stay there this long
 
 
 class FaceFollower:

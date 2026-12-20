@@ -23,7 +23,7 @@ from .config import Settings, load_settings
 from .qwen_agent import AgentError, QwenRobotAgent
 from .robot import ArmController, RobotError
 from .skills import SkillStore, SkillTeacher, clean_name
-from .face_follow import STAY_AFTER_LOOK_S, STAY_AFTER_MOTION_S, FaceFollower, face_visible, search_for_face
+from .face_follow import STAY_AFTER_MOTION_S, FaceFollower, face_visible, search_for_face
 from .find import ObjectFinder
 from .see_act import SeeActLoop, directions_to_joints
 from .tictactoe import TicTacToe
@@ -409,6 +409,10 @@ VOICE_COMMANDS = {
 }
 
 
+# These leave the arm somewhere on purpose; gestures and recordings end where they began.
+STAYS_THERE = ("move", "move_gripper", "turn_servo", "go_home", "see_and_act", "find_object")
+
+
 def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
     commands = runtime.commands
 
@@ -649,7 +653,9 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
                 runtime.arm.stop_smooth_tracking()
         return (intent.say or "好，我不盯着你了。"), "unfollow"
     if intent.tool != "reply":
-        _quiet_follow(runtime, STAY_AFTER_LOOK_S if intent.tool in ("move", "move_gripper", "turn_servo", "see_and_act", "find_object") else STAY_AFTER_MOTION_S)
+        _quiet_follow(runtime)
+        if follower is not None and intent.tool in STAYS_THERE:
+            follower.pause()  # sent somewhere: stay until “看着我”, do not turn back unasked
     if intent.tool in VOICE_COMMANDS:
         kind = VOICE_COMMANDS[intent.tool]
         message = commands.run(Command(kind))
@@ -724,8 +730,6 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
 
         def found(final: str) -> None:
             runtime.voice.remember(f"（帮用户找：{target}）", final)
-            if follower is not None:  # keep looking at it, not back at the person
-                follower.hold(STAY_AFTER_LOOK_S)
 
         runtime.see_act.start(target, on_done=found, runner=runtime.finder.find)
         return f"好，我找找{target}。", "see_act"
