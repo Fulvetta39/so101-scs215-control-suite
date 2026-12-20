@@ -53,9 +53,12 @@ def test_says_when_it_falls_short() -> None:
 
 
 def test_misheard_servo_words_are_put_right() -> None:
-    assert fix_terms("讓2號墮姬向後轉動") == "讓2號舵机向後轉動"
-    assert fix_terms("找二號篤姬向後轉") == "找二號舵机向後轉"
-    assert fix_terms("把2號剁雞王後傳") == "把2號舵机王後傳"
+    assert fix_terms("讓2號墮姬向後轉動") == "讓2号舵机向後轉動"
+    assert fix_terms("找二號篤姬向後轉") == "找二号舵机向後轉"
+    assert fix_terms("把2號剁雞王後傳") == "把2号舵机王後傳"
+    assert fix_terms("二後墮姬往後傳") == "二号舵机往後傳"
+    assert fix_terms("二好不是一號") == "二号不是一號"
+    assert fix_terms("两好了吗，然后再往后") == "两好了吗，然后再往后"
     assert fix_terms("讓甲爪往上抬") == "讓夹爪往上抬"
     assert fix_terms("桌上有多少机器") == "桌上有多少机器"
 

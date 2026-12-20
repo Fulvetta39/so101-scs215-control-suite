@@ -35,7 +35,7 @@ TRAVEL_MM_S = 80.0
 ENTRY_MM = 10.0  # the last stretch down is a slope, already moving along the stroke
 SETTLE_S = 0.5  # hover before going down: the servos trail the command by a good few mm
 START_CLEARANCE_MM = 5.0
-MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 30.0
+MIN_TRIM_MM, MAX_TRIM_MM = -6.0, 45.0
 MARK_HALF = 0.38  # half a stroke of an X, in cells
 CROSS_LEAN = math.radians(50)  # between a stroke of an X and the line to the arm's base
 HANDS_OFF_S = 1.5
@@ -51,6 +51,7 @@ OWN_BOARD_MM = 100.0  # side of the board the arm draws itself
 PRESS_MM = 1.5  # how far the arm may be pushed up by the paper while drawing
 BACK_DEG = 4.0  # how exactly the arm has to return to the viewing pose
 MISS_MM = 3.0  # a mark this close to its place needs no correction
+MARK_MAX_MM = 36.0  # larger than any cross: several marks seen as one
 MAX_SHIFT_MM = 50.0  # a pen that moved further has to be calibrated again
 OUTSIDE = 0.06  # how far past the sheet (share of its size) the pen may go
 
@@ -443,10 +444,22 @@ def _lines_on_sheet(lines: np.ndarray, to_sheet: np.ndarray) -> np.ndarray:
     return _through(to_sheet, np.c_[x / w, y / h]) if len(x) else np.zeros((0, 2))
 
 
+def _drift(old: np.ndarray, new: np.ndarray, most: int = 30) -> tuple[int, int]:
+    """Pixels (x, y) the old lines moved: the arm never returns to quite the same view."""
+    if old[most:-most, most:-most].sum() < 200:
+        return 0, 0  # blank paper
+    blur = [cv2.GaussianBlur(a.astype(np.float32), (9, 9), 0) for a in (old, new)]
+    score = cv2.matchTemplate(blur[1], blur[0][most:-most, most:-most], cv2.TM_CCORR)
+    x, y = cv2.minMaxLoc(score)[3]
+    return x - most, y - most
+
+
 def find_new_mark(before: np.ndarray, after: np.ndarray, to_sheet: np.ndarray, wanted) -> list[float] | None:
     """Middle (mm on the sheet) of what was drawn between two grey pictures."""
-    old = cv2.dilate(_thin_lines(before).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
-    fresh = _thin_lines(after) & ~old
+    old, new = _thin_lines(before), _thin_lines(after)
+    dx, dy = _drift(old, new)
+    new = cv2.warpAffine(new.astype(np.uint8), np.float32([[1, 0, -dx], [0, 1, -dy]]), new.shape[::-1]) > 0
+    fresh = new & ~(cv2.dilate(old.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0)
     count, label = cv2.connectedComponents(cv2.dilate(fresh.astype(np.uint8), np.ones((13, 13), np.uint8)))
     best, most = None, 40  # pixels; less is noise
     for k in range(1, count):
@@ -455,7 +468,7 @@ def find_new_mark(before: np.ndarray, after: np.ndarray, to_sheet: np.ndarray, w
             continue
         low, high = spots.min(axis=0), spots.max(axis=0)
         middle = (low + high) / 2
-        if 6.0 <= max(high - low) <= 50.0 and math.dist(middle, wanted) <= MAX_SHIFT_MM:
+        if 6.0 <= max(high - low) <= MARK_MAX_MM and math.dist(middle, wanted) <= MAX_SHIFT_MM:
             best, most = middle.tolist(), len(spots)
             LOGGER.info("New mark %.0f x %.0f mm at %s, wanted %s", *(high - low), np.round(middle), np.round(wanted))
     return best

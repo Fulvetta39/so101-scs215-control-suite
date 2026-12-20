@@ -517,3 +517,18 @@ def test_the_arm_tries_again_when_it_is_not_back_at_the_viewing_pose(game, monke
     monkeypatch.setattr(game.arm, "positions", lambda: drooping)
     with pytest.raises(RobotError, match="抬回"):
         game._back_to(viewing)
+
+
+@pytest.mark.parametrize("drift", [(0, 0), (14, -9), (-22, 6)])
+def test_old_marks_are_not_new_when_the_view_moved_a_little(drift) -> None:
+    board = board_at(150, 110, 80, 10)
+    place = ttt._homography(ttt.UNIT, board)
+    wanted = ttt._through(place, [ttt.centre(4)])[0]
+    before = ttt._grey(paper([1], [6, 2], board=board))
+    for crosses, found in (([6, 2, 4], True), ([6, 2], False)):
+        after = ttt._grey(paper([1], crosses, board=board))
+        after = cv2.warpAffine(after, np.float32([[1, 0, drift[0]], [0, 1, drift[1]]]), (800, 480), borderMode=cv2.BORDER_REPLICATE)
+        seen = ttt.find_new_mark(before, after, TO_SHEET, wanted)
+        assert (seen is not None) == found
+        if found:
+            assert np.hypot(*(np.array(seen) - wanted)) < 2.0
