@@ -118,6 +118,7 @@ class CommandRunner:
         self._motion: threading.Thread | None = None
         self.last_error: str | None = None
         self.home: dict[str, float] | None = None  # pose when voice control first moved the arm
+        self._marks: list[dict[str, float]] = []  # where the arm was before each command
 
     @property
     def moving(self) -> bool:
@@ -182,18 +183,48 @@ class CommandRunner:
 
     def offsets_from_home(self) -> dict[str, float]:
         """Degrees each joint is away from home (empty before the first move)."""
-        if self.home is None:
-            return {}
-        current = self.arm.positions()
-        return {
-            joint: round(self.arm.to_degrees(joint, current[joint] - self.home[joint]))
-            for joint in MOTION_JOINTS
-            if abs(self.arm.to_degrees(joint, current[joint] - self.home[joint])) >= 3
-        }
+        home = self.home_pose()
+        return {j: round(deg) for j, deg in self._offsets_to(home).items()} if home else {}
+
+    def home_pose(self) -> dict[str, float] | None:
+        """The saved pose that faces the person; without one, where the arm first was.
+
+        Where it first was is a poor home: after a restart in the middle of
+        something that is just wherever the arm had been left.
+        """
+        poses = getattr(self.arm, "poses", None)
+        return (poses.load().get("face_home") if poses is not None else None) or self.home
+
+    def _offsets_to(self, pose: dict[str, float], joints=None) -> dict[str, float]:
+        """Degrees each joint is away from `pose`, leaving out those that are there."""
+        now = self.arm.positions()
+        away = {j: self.arm.to_degrees(j, now[j] - pose[j]) for j in joints or MOTION_JOINTS}
+        return {j: deg for j, deg in away.items() if abs(deg) >= 3}
+
+    def mark(self) -> None:
+        """Remember this pose, so "回到刚才的位置" can undo the command that follows."""
+        try:
+            self._marks.append(self.arm.positions())
+        except Exception:  # a flaky read must not cost the command
+            return
+        del self._marks[:-20]
+
+    def go_back(self, joints=None) -> bool:
+        """Return to where the arm was before the last command that moved it."""
+        while self._marks:
+            if self._offsets_to(self._marks[-1], joints):
+                self._go_to(self._marks[-1], joints)
+                self._marks.pop()
+                return True
+            self._marks.pop()
+        return False
 
     def move_and_wait(self, offsets: dict) -> None:
         """Blocking move for the look-and-act loop."""
         self.move(offsets)
+        self._wait()
+
+    def _wait(self) -> None:
         while self.moving:
             time.sleep(0.02)
         if self.last_error:
@@ -203,7 +234,7 @@ class CommandRunner:
         """Each joint: degrees from home and room left to its limits (for the model)."""
         arm = self.arm
         current = arm.positions()
-        home = self.home or current
+        home = self.home_pose() or current
         parts = []
         for joint in MOTION_JOINTS:
             low, high = arm.settings.joint_limits[joint]
@@ -213,21 +244,32 @@ class CommandRunner:
             parts.append(f"{joint} 离原位 {away:+.0f}°，还能 +{plus:.0f}/-{minus:.0f}°")
         return "；".join(parts)
 
-    def go_home(self) -> None:
-        if self.home is None:
-            return
-        self.move({joint: -deg for joint, deg in self.offsets_from_home().items()}, exact=True)
+    def go_home(self, joints=None) -> None:
+        home = self.home_pose()
+        if home is not None:
+            self._go_to(home, joints)
 
-    def move(self, offsets: dict, exact: bool = False) -> None:
+    def level(self) -> None:
+        """Back to the height that faces the person, without turning the base."""
+        home = self.home_pose()
+        if home is not None:
+            self._go_to(home, [j for j in MOTION_JOINTS if j != "shoulder_pan"])
+            self._wait()
+
+    def _go_to(self, pose: dict[str, float], joints=None) -> None:
+        now = self.arm.positions()
+        offsets = {j: self.arm.to_degrees(j, pose[j] - now[j]) for j in joints or MOTION_JOINTS}
+        # Several joints at once draw the most current: a little slower than single moves.
+        self.move(offsets, seconds=min(3.5, max(0.5, max(abs(v) for v in offsets.values()) / 45.0)))
+
+    def move(self, offsets: dict, seconds: float | None = None) -> None:
         """Move joints by the given degrees and stay there (not kept as a draft)."""
         arm = self.arm
         start = arm.positions()
         if self.home is None:
             self.home = dict(start)
-        if exact:  # back home: aim at the stored pose, not rounded degrees
-            offsets = {j: arm.to_degrees(j, self.home[j] - start[j]) for j in MOTION_JOINTS}
         biggest = max([abs(float(v)) for v in offsets.values()] + [10.0])
-        key = {**offsets, "seconds": min(2.5, max(0.4, biggest / 60.0))}
+        key = {**offsets, "seconds": seconds or min(2.5, max(0.4, biggest / 60.0))}
         frames = compose_motion([key], start, arm.to_units, arm.clamp_position, return_home=False)
         skill = {"rate_hz": 30.0, "frames": frames}
         self._play_in_background(lambda: self.teacher.play("移动", 1.0, _skill=skill), "移动")

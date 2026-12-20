@@ -170,6 +170,50 @@ def test_go_home_undoes_moves(tmp_path: Path) -> None:
     arm.disconnect()
 
 
+def _runner(tmp_path: Path, face_home=None):
+    arm = ArmController(load_settings("config.toml").robot)
+    arm.connect()
+    arm.poses = SimpleNamespace(load=lambda: {"face_home": face_home} if face_home else {})
+    teacher = SkillTeacher(arm, SkillStore(tmp_path / "skills.json"))
+    return arm, CommandRunner(arm, teacher, WatchRunner(tmp_path, command=python_command("pass")))
+
+
+def test_home_is_the_saved_pose_even_if_the_service_started_elsewhere(tmp_path: Path) -> None:
+    # 2026-12-20: after a restart in the middle of something, "回到原位" went only there.
+    arm, runner = _runner(tmp_path)
+    home = arm.positions()
+    runner.move_and_wait({"wrist_flex": 30, "shoulder_pan": 15})
+    arm, runner = arm, CommandRunner(arm, runner.teacher, runner.watcher)  # restarted here
+    arm.poses = SimpleNamespace(load=lambda: {"face_home": home})
+    assert runner.offsets_from_home() == {"wrist_flex": 30, "shoulder_pan": 15}
+    for _ in range(3):
+        runner.move_and_wait({"wrist_flex": 5})
+    runner.go_home(["wrist_flex"])
+    runner._wait()
+    assert runner.offsets_from_home() == {"shoulder_pan": 15}
+    runner.go_home()
+    runner._wait()
+    assert runner.offsets_from_home() == {}
+    arm.disconnect()
+
+
+def test_go_back_undoes_one_command_at_a_time(tmp_path: Path) -> None:
+    arm, runner = _runner(tmp_path)
+    for moves in ([{"shoulder_pan": 20}], [{"wrist_flex": 10}, {"wrist_flex": 10}, {"elbow_flex": 10}]):
+        runner.mark()  # one command, however many moves it takes
+        for offsets in moves:
+            runner.move_and_wait(offsets)
+    runner.mark()  # a command that did not move the arm
+    assert runner.go_back(["wrist_flex"])
+    runner._wait()
+    assert runner.offsets_from_home() == {"shoulder_pan": 20, "elbow_flex": 10}
+    assert runner.go_back()
+    runner._wait()
+    assert runner.offsets_from_home() == {}
+    assert not runner.go_back()
+    arm.disconnect()
+
+
 def _fake_vision(calls):
     """A client whose replies are scripted tool calls, recording what it was sent."""
     script = iter(calls)

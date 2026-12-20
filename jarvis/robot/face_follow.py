@@ -134,7 +134,13 @@ class FaceFollower:
 
 # --- "小贾！" with nobody in view: turn around until a face shows up ----------------
 
-SEARCH_PAN_DEG = (-35.0, 35.0, -70.0, 70.0, 0.0)  # targets relative to where the call came in
+# (pan, tilt) relative to where the call came in, facing level; - tilt looks up. Up first: whoever
+# calls is usually in front, and what shows without a face is their body.
+SEARCH_VIEWS = (
+    (0.0, 0.0), (0.0, -20.0), (0.0, -40.0),
+    (-35.0, -25.0), (-35.0, 0.0), (35.0, 0.0), (35.0, -25.0),
+    (70.0, -25.0), (70.0, 0.0), (-70.0, 0.0), (-70.0, -25.0),
+)
 LOOK_TIME_S = 1.0
 
 
@@ -155,23 +161,39 @@ def search_for_face(
     *,
     visible: Callable[[], bool] = face_visible,
     stopped: Callable[[], bool] = lambda: False,
+    level: Callable[[], None] | None = None,
     look_time_s: float = LOOK_TIME_S,
 ) -> bool:
-    """Sweep the base left and right; hand over to face following once a face is seen."""
+    """Look up, then around; hand over to face following once a face is seen.
+
+    `level` first brings the camera back to the height it faces people at: after
+    looking at the desk it would only sweep over the desk.
+    """
     follower.searching = True
     try:
-        here = 0.0
-        for target in (0.0, *SEARCH_PAN_DEG):
+        if level is not None and not stopped():
+            level()
+        here = (0.0, 0.0)
+
+        def go(view: tuple[float, float]) -> None:
+            nonlocal here
+            offsets = {"shoulder_pan": view[0] - here[0], "wrist_flex": view[1] - here[1]}
+            offsets = {joint: value for joint, value in offsets.items() if value}
+            if offsets:
+                move(offsets)
+                here = view
+
+        for view in SEARCH_VIEWS:
             if stopped():
                 return False
-            if target != here:
-                move({"shoulder_pan": target - here})
-                here = target
+            go(view)
             deadline = time.monotonic() + look_time_s
             while time.monotonic() < deadline:
                 if visible():
                     return True
                 time.sleep(0.1)
+        if not stopped():
+            go((0.0, 0.0))
         return False
     finally:
         follower.searching = False

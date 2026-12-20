@@ -90,21 +90,45 @@ def test_voice_look_at_me_and_stop_looking(monkeypatch, tmp_path: Path) -> None:
             follower.stop()
 
 
-def test_search_turns_until_a_face_shows_up(tmp_path: Path) -> None:
+def _camera(face, start=(0.0, 0.0)):
+    """A camera on two joints and a face at (pan, tilt); the search only moves and asks."""
+    at = {"shoulder_pan": start[0], "wrist_flex": start[1]}
+    moves: list[dict] = []
+
+    def move(offsets):
+        moves.append(offsets)
+        for joint, deg in offsets.items():
+            at[joint] += deg
+
+    def visible():
+        return abs(face[0] - at["shoulder_pan"]) < 25 and abs(face[1] - at["wrist_flex"]) < 15
+
+    return at, moves, move, visible
+
+
+def test_search_looks_up_when_only_the_body_shows(tmp_path: Path) -> None:
     from jarvis.robot.face_follow import search_for_face
 
     follower = FaceFollower(tmp_path, lambda: False)
-    moves: list[dict] = []
-    seen = iter([False] * 3 + [True] * 100)
-    found = search_for_face(follower, moves.append, visible=lambda: next(seen), look_time_s=0.2)
-    assert found and moves and moves[0]["shoulder_pan"] == -35.0
+    at, moves, move, visible = _camera((0.0, -30.0))
+    assert search_for_face(follower, move, visible=visible, look_time_s=0.01)
+    assert all("shoulder_pan" not in m for m in moves)  # straight up, no turning about
     assert not follower.searching and follower.allowed()
+
+
+def test_search_first_lifts_the_camera_off_the_desk_and_looks_all_round(tmp_path: Path) -> None:
+    from jarvis.robot.face_follow import search_for_face
+
+    for face in [(0, 0), (-60, -20), (60, -30), (35, 5), (-35, -30)]:
+        follower = FaceFollower(tmp_path, lambda: False)
+        at, _moves, move, visible = _camera(face, start=(0.0, 60.0))  # it was looking at the desk
+        assert search_for_face(follower, move, visible=visible, level=lambda: at.update(wrist_flex=0.0), look_time_s=0.01), face
 
 
 def test_search_gives_up_and_comes_back(tmp_path: Path) -> None:
     from jarvis.robot.face_follow import search_for_face
 
     follower = FaceFollower(tmp_path, lambda: False)
-    moves: list[dict] = []
-    assert not search_for_face(follower, moves.append, visible=lambda: False, look_time_s=0.01)
-    assert sum(m["shoulder_pan"] for m in moves) == 0.0  # back where it started
+    at, _moves, move, visible = _camera((170.0, 0.0))
+    assert not search_for_face(follower, move, visible=visible, look_time_s=0.01)
+    assert at == {"shoulder_pan": 0.0, "wrist_flex": 0.0}

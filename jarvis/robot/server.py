@@ -90,6 +90,15 @@ class WatchedArmMotion(BaseModel):
     samples: list[WatchedArmSample] = Field(min_length=1, max_length=600)
 
 
+class WatchedGripSample(BaseModel):
+    t: float
+    open: float = Field(ge=0.0, le=1.0)
+
+
+class WatchedGripMotion(BaseModel):
+    samples: list[WatchedGripSample] = Field(min_length=1, max_length=600)
+
+
 class WatchRequest(BaseModel):
     name: str = Field(default="新动作", min_length=1, max_length=32)
     mode: Literal["auto", "hand", "arm"] = "auto"
@@ -396,6 +405,7 @@ async def voice(
             runtime.voice.understand, said, library, has_draft, away, runtime.teacher.teaching,
             runtime.game.playing,
         )
+        LOGGER.info("voice: %s %s", intent.tool, intent.args)
         reply, command = await asyncio.to_thread(_act, runtime, intent)
     except Exception as exc:
         LOGGER.warning("voice turn failed: %s", exc)
@@ -411,7 +421,12 @@ VOICE_COMMANDS = {
 
 
 # These leave the arm somewhere on purpose; gestures and recordings end where they began.
-STAYS_THERE = ("move", "move_gripper", "turn_servo", "go_home", "see_and_act", "find_object")
+STAYS_THERE = ("move", "move_gripper", "turn_servo", "go_home", "go_back", "see_and_act", "find_object")
+# "回到原位" may name one part of the arm.
+PARTS = {
+    "base": ["shoulder_pan"], "upper_arm": ["shoulder_lift"], "forearm": ["elbow_flex"],
+    "wrist": ["wrist_flex"], "wrist_roll": ["wrist_roll"],
+}
 
 
 def make_see_act(runtime: "Runtime", llm) -> SeeActLoop:
@@ -645,7 +660,7 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
                 threading.Thread(
                     target=search_for_face,
                     args=(follower, commands.move_and_wait),
-                    kwargs={"stopped": lambda: bool(runtime.arm.status().get("stopped"))},
+                    kwargs={"stopped": lambda: bool(runtime.arm.status().get("stopped")), "level": commands.level},
                     daemon=True,
                 ).start()
                 return "我找找你在哪。", "follow"
@@ -661,6 +676,8 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
         _quiet_follow(runtime)
         if follower is not None and intent.tool in STAYS_THERE:
             follower.pause()  # sent somewhere: stay until “看着我”, do not turn back unasked
+    if intent.tool in STAYS_THERE and intent.tool != "go_back" and not commands.moving:
+        commands.mark()
     if intent.tool in VOICE_COMMANDS:
         kind = VOICE_COMMANDS[intent.tool]
         message = commands.run(Command(kind))
@@ -694,8 +711,12 @@ def _act(runtime: Runtime, intent) -> tuple[str, str | None]:
         commands.perform(intent.args.get("keyframes") or [])
         return (intent.say or "好。"), "perform"
     if intent.tool == "go_home":
-        commands.go_home()
+        commands.go_home(PARTS.get(str(intent.args.get("part"))))
         return (intent.say or "好，回到原位。"), "move"
+    if intent.tool == "go_back":
+        if not commands.go_back(PARTS.get(str(intent.args.get("part")))):
+            return "我没有更早的位置可以回了，可以说“回到原位”。", None
+        return (intent.say or "好，回到刚才的位置。"), "move"
     if intent.tool == "move":
         offsets = directions_to_joints(intent.args.get("offsets") or {})
         if not offsets:
@@ -905,6 +926,16 @@ async def imitate(request: Request, body: WatchedMotion) -> dict:
     async with runtime.servo_lock:
         return _remember_recording(runtime, await _skill_call(
             runtime.teacher.learn_from_watching, body.name, samples, body.hand_ratio, body.draft
+        ))
+
+
+@app.post("/api/skills/imitate-grip")
+async def imitate_grip(request: Request, body: WatchedGripMotion) -> dict:
+    """Keep a draft from watched fingers opening and closing. No arm motion happens here."""
+    runtime = runtime_from_request(request)
+    async with runtime.servo_lock:
+        return _remember_recording(runtime, await _skill_call(
+            runtime.teacher.learn_grip_from_watching, [(s.t, s.open) for s in body.samples]
         ))
 
 

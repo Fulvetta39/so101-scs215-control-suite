@@ -97,6 +97,9 @@ class WatchRunner:
                 tail.append(line[:200])
             if not line or line.startswith(NOISE_PREFIXES) or line.startswith(("File ", "^")):
                 continue
+            if line.startswith("{"):  # the aggregate summary: for the log, not for the page
+                LOGGER.info("watched: %s", line)
+                continue
             self._lines.append(line)
             if line.startswith(("看会了", "保存失败", "录好了", "录制失败")) or "请先停止跟踪" in line:
                 self._result = line

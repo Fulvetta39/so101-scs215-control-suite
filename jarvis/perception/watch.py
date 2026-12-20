@@ -5,6 +5,7 @@ MediaPipe Hands (planar hand motion, see imitate.py) and MediaPipe Pose
 (shoulder/elbow/wrist angles, see arm_imitate.py). Afterwards it decides which
 one describes the demonstration:
 
+* the fingers opened and closed while the palm stayed -> the gripper does that
 * the whole arm was visible and clearly moved  -> arm imitation (mirrored)
 * otherwise, a hand was visible enough          -> hand imitation (pan/flex)
 
@@ -23,6 +24,7 @@ from pathlib import Path
 
 from .arm_imitate import arm_angles, motion_amount, pick_side, relative_arm_samples
 from .imitate import hand_pose, is_jump, relative_samples
+from .opening import grip_samples, hand_opening
 
 ARM_MIN_RATIO = 0.5
 ARM_MIN_MOTION_DEG = 30.0  # shoulder + elbow + wrist range
@@ -85,6 +87,7 @@ def main() -> int:
     print("开始，请做动作", flush=True)
 
     hand_obs: list = []
+    openings: list = []
     tracks = {"right": [], "left": []}
     frames, last_ms = 0, -1
     try:
@@ -98,6 +101,9 @@ def main() -> int:
                 result = hands.process(frame, now)
                 if result.hands:
                     hand = max(result.hands, key=lambda h: h.confidence)
+                    opening = hand_opening(hand.landmarks_uv, frame.shape[1] / frame.shape[0])
+                    if opening is not None:
+                        openings.append((now, opening))
                     hp = hand_pose(hand.landmarks_uv)
                     if hp is not None and not is_jump(hand_obs, now, hp):
                         hand_obs.append((now, hp))
@@ -119,24 +125,29 @@ def main() -> int:
 
     side = pick_side(tracks, frames)
     arm_obs = tracks[side]
-    kind = choose_kind(frames, len(arm_obs), motion_amount(arm_obs), len(hand_obs))
+    grip, fingers = grip_samples(openings, frames)
+    kind = "grip" if grip else choose_kind(frames, len(arm_obs), motion_amount(arm_obs), len(hand_obs))
     summary = {
         "frames": frames,
         "hand_ratio": round(len(hand_obs) / max(1, frames), 2),
         "arm_ratio": round(len(arm_obs) / max(1, frames), 2),
         "arm_motion_deg": round(motion_amount(arm_obs), 1),
+        "fingers": fingers,
         "kind": kind,
     }
     print(json.dumps(summary, ensure_ascii=False), flush=True)
     if kind is None:
         print("录制失败：画面里没怎么看到手或手臂，请站到画面里再录一次。", flush=True)
         return 1
-    label = {"arm": f"手臂动作（{'右' if side == 'right' else '左'}臂）", "hand": "手的动作"}[kind]
+    label = {"arm": f"手臂动作（{'右' if side == 'right' else '左'}臂）", "hand": "手的动作", "grip": "手指张开合上"}[kind]
     print(f"识别为：{label}", flush=True)
     if args.dry_run:
         return 0
 
-    if kind == "arm":
+    if kind == "grip":
+        path = "/api/skills/imitate-grip"
+        body = {"samples": grip}
+    elif kind == "arm":
         path = "/api/skills/imitate-arm"
         body = {
             "name": "新动作",

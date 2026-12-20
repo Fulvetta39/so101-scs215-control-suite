@@ -143,6 +143,37 @@ def retarget(
     return frames
 
 
+# --- Gripper imitation --------------------------------------------------------
+
+JAW_CLOSED, JAW_OPEN = 6.0, 60.0  # gripper units; short of the stop, where the servo would stall
+
+
+def retarget_grip(
+    samples: Sequence[tuple[float, float]],
+    base_pose: dict[str, float],
+    clamp_position: Callable[[str, float], float],
+    *,
+    rate_hz: float = 30.0,
+) -> list[dict[str, float]]:
+    """(time, 0 closed .. 1 open) of the fingers -> the jaws do the same, nothing else moves."""
+    if len(samples) < MIN_SAMPLES:
+        raise RobotError("看到手指的时间太短，没有学到动作。")
+    if len(samples) > MAX_SAMPLES:
+        raise RobotError("观察时间过长。")
+    if not all(math.isfinite(v) for sample in samples for v in sample):
+        raise RobotError("动作数据包含无效数值。")
+    base = {joint: clamp_position(joint, base_pose[joint]) for joint in JOINTS}
+    timeline = resample([HandSample(t, opened, 0.0, 0.0) for t, opened in samples], rate_hz)
+    frames = [
+        {**base, "gripper": clamp_position("gripper", JAW_CLOSED + (JAW_OPEN - JAW_CLOSED) * min(1.0, max(0.0, s.dx)))}
+        for s in timeline
+    ]
+    frames = trim_idle(smooth_frames(frames))
+    if len(frames) < 5:
+        raise RobotError("几乎没有看到手指在动，没有学到动作。")
+    return [*frames, base]
+
+
 # --- Arm imitation ----------------------------------------------------------
 #
 # A fixed camera (the laptop camera) watches the operator's arm. Perception

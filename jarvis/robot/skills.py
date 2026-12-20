@@ -134,6 +134,12 @@ class SkillStore:
             temporary.replace(self.path)
 
 
+def _only_gripper(frames: list[dict[str, float]]) -> bool:
+    """The motion is the jaws opening and closing and nothing else."""
+    spans = {j: max(f[j] for f in frames) - min(f[j] for f in frames) for j in JOINTS}
+    return spans["gripper"] > 10.0 and all(span < 2.0 for joint, span in spans.items() if joint != "gripper")
+
+
 class SkillTeacher:
     """Teach-by-demonstration on top of an ArmController."""
 
@@ -326,6 +332,15 @@ class SkillTeacher:
             "duration_s": skill["duration_s"],
         }
 
+    def learn_grip_from_watching(self, samples) -> dict[str, object]:
+        """Draft in which the jaws open and close like the watched fingers did."""
+        from .imitation import retarget_grip
+
+        if self.teaching:
+            raise RobotError("示教中不能学习观察到的动作。")
+        arm = self.arm
+        return self._keep_draft(retarget_grip(samples, arm.positions(), arm.clamp_position, rate_hz=RECORD_RATE_HZ), "grip")
+
     def _keep_draft(self, frames: list[dict[str, float]], kind: str) -> dict[str, object]:
         duration = round(len(frames) / RECORD_RATE_HZ, 2)
         self._draft = {
@@ -334,7 +349,7 @@ class SkillTeacher:
             "duration_s": duration,
             "frames": [{j: float(f[j]) for j in JOINTS} for f in frames],
         }
-        what = {"arm": "手臂动作", "hand": "手的动作", "taught": "你教的动作"}.get(kind, "动作")
+        what = {"arm": "手臂动作", "hand": "手的动作", "taught": "你教的动作", "grip": "夹爪开合"}.get(kind, "动作")
         return {"ok": True, "message": f"录好了{what}，时长 {duration} 秒，还没保存。", "kind": kind, "duration_s": duration}
 
     def _require_draft(self) -> dict:
@@ -374,6 +389,8 @@ class SkillTeacher:
         with arm._lock:
             arm._ensure_ready()
             current = arm.backend.get_positions()
+            if arm.grip_goal is not None and _only_gripper(frames):
+                raise RobotError("夹爪里还夹着东西，张开会掉。先说“松开”把东西拿走，再播放。")
             if arm.grip_goal is not None:  # don't drop what the gripper holds
                 current["gripper"] = arm.grip_goal
                 frames = [{**f, "gripper": arm.grip_goal} for f in frames]
