@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JARVIS</title>
+    <script>
+      if (window.location.protocol === "file:") {
+        window.location.replace("http://127.0.0.1:8000/demo");
+      }
+    </script>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0e1113;
+        --surface: #161a1d;
+        --raised: #1d2226;
+        --line: #272d32;
+        --text: #eceff1;
+        --muted: #8a949c;
+        --ok: #6fd3a0;
+        --warn: #f0b85a;
+        --stop: #ef5f5f;
+        --me: #24404f;
+        --radius: 14px;
+      }
+      * { box-sizing: border-box; }
+      [hidden] { display: none !important; }
+      body {
+        margin: 0;
+        height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+      }
+      .app {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 400px;
+        grid-template-rows: auto minmax(0, 1fr);
+        gap: 16px 20px;
+        max-width: 1500px;
+        height: 100vh;
+        margin: 0 auto;
+        padding: 18px 20px 20px;
+      }
+      header {
+        grid-column: 1 / -1;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      header h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: .02em; }
+      .state { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+      .dot.ok { background: var(--ok); }
+      .dot.warn { background: var(--warn); }
+      .dot.bad { background: var(--stop); }
+      .spacer { flex: 1; }
+      button, input {
+        font: inherit;
+        color: inherit;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--raised);
+        padding: 9px 14px;
+      }
+      button { cursor: pointer; transition: background .15s, border-color .15s; }
+      button:hover:not(:disabled) { border-color: #3a434a; background: #232a2f; }
+      button:disabled { opacity: .4; cursor: default; }
+      .stop-btn { border: 0; background: var(--stop); color: #fff; font-weight: 600; padding: 9px 22px; }
+      .stop-btn:hover:not(:disabled) { background: #f27171; }
+      .ghost { background: transparent; color: var(--muted); font-size: 13px; padding: 8px 10px; }
+      .ghost.danger { color: var(--stop); }
+      /* Camera */
+      .view {
+        position: relative;
+        min-height: 0;
+        border-radius: var(--radius);
+        overflow: hidden;
+        background: #000;
+        border: 1px solid var(--line);
+      }
+      .view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+      /* Chat */
+      .chat {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+      }
+      .log {
+        flex: 1;
+        overflow-y: auto;
+        padding: 18px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .bubble {
+        max-width: 86%;
+        padding: 9px 13px;
+        border-radius: 14px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .bubble.me { align-self: flex-end; background: var(--me); border-bottom-right-radius: 4px; }
+      .bubble.bot { align-self: flex-start; background: var(--raised); border-bottom-left-radius: 4px; }
+      .bubble.note { align-self: center; background: none; color: var(--muted); font-size: 13px; padding: 2px 6px; }
+      .bubble.thinking { color: var(--muted); }
+      .compose {
+        display: flex;
+        gap: 8px;
+        padding: 12px;
+        border-top: 1px solid var(--line);
+      }
+      .compose input { flex: 1; min-width: 0; }
+      .mic { width: 46px; padding: 0; font-size: 18px; }
+      .mic.live { border-color: var(--stop); color: var(--stop); animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 50% { opacity: .5; } }
+      @media (max-width: 900px) {
+        body { height: auto; }
+        .app { grid-template-columns: 1fr; height: auto; }
+        .view { min-height: 56vw; }
+        .chat { height: 70vh; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header>
+        <h1>JARVIS · 小贾</h1>
+        <span class="state"><span class="dot" id="armDot"></span><span id="armText">--</span></span>
+        <span class="spacer"></span>
+        <a href="/tictactoe" style="color: var(--muted)">井字棋</a>
+        <button class="ghost" id="resume" hidden>恢复</button>
+        <button class="ghost danger" id="estop">急停卸力</button>
+        <button class="stop-btn" id="stop">停止</button>
+      </header>
+
+      <div class="view">
+        <img id="video" alt="机械臂摄像头画面" />
+      </div>
+
+      <section class="chat">
+        <div class="log" id="log"></div>
+        <form class="compose" id="compose">
+          <button type="button" class="mic" id="mic" title="点一下开始说话，再点一下发送">🎙</button>
+          <input id="text" placeholder="说话或打字，让它做点什么" autocomplete="off" />
+          <button type="submit" id="send">发送</button>
+        </form>
+      </section>
+    </div>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+
+      // Camera: the plain picture, no boxes or numbers drawn on it.
+      const video = $("video");
+      let waiting = false;
+      video.onload = video.onerror = () => { waiting = false; };
+      setInterval(() => {
+        if (waiting) return;
+        waiting = true;
+        video.src = `/api/frame?t=${Date.now()}`;
+      }, 100);
+
+      // Arm state and the always-visible stop controls.
+      async function refreshStatus() {
+        try {
+          const state = await (await fetch("/api/status", { cache: "no-store" })).json();
+          const robot = state.robot || {};
+          let text = "可以动", level = "ok";
+          if (!robot.connected) { text = "机械臂未连接"; level = "bad"; }
+          else if (robot.torque_off) { text = "已卸力"; level = "bad"; }
+          else if (robot.stopped) { text = "已停止，保持中"; level = "warn"; }
+          $("armText").textContent = text;
+          $("armDot").className = `dot ${level}`;
+          $("resume").hidden = !robot.stopped;
+          serviceUp = true;
+          const voice = await (await fetch("/api/voice/state", { cache: "no-store" })).json();
+          agentReady = voice.ready;
+          agentError = voice.error || "";
+          if (voice.motion_error && voice.motion_error !== lastMotionError) note(voice.motion_error);
+          lastMotionError = voice.motion_error;
+        } catch {
+          $("armText").textContent = "服务未运行";
+          serviceUp = false;
+          $("armDot").className = "dot bad";
+        }
+        renderCompose();
+      }
+      $("stop").addEventListener("click", async () => {
+        await fetch("/api/stop", { method: "POST" });
+        note("已停止，机械臂保持当前位置。");
+        refreshStatus();
+      });
+      $("estop").addEventListener("click", async () => {
+        if (!window.confirm("卸力后大臂会下落。确认急停卸力？")) return;
+        await fetch("/api/estop", { method: "POST" });
+        note("已急停卸力。");
+        refreshStatus();
+      });
+      $("resume").addEventListener("click", async () => {
+        if (!window.confirm("请确认机械臂周围清空、急停可触达。是否恢复？")) return;
+        const response = await fetch("/api/resume", { method: "POST" });
+        const why = response.ok ? null : (await response.json().catch(() => ({}))).detail;
+        note(response.ok ? "已恢复。" : why || "恢复失败，请查看服务状态。");
+        refreshStatus();
+      });
+
+      // Chat log.
+      const log = $("log");
+      function bubble(kind, text) {
+        const div = document.createElement("div");
+        div.className = `bubble ${kind}`;
+        div.textContent = text;
+        log.appendChild(div);
+        log.scrollTop = log.scrollHeight;
+        return div;
+      }
+      const note = (text) => bubble("note", text);
+      function speak(text) {
+        if (!("speechSynthesis" in window) || !text) return;
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = "zh-CN";
+        u.rate = 1.15;
+        const voice = speechSynthesis.getVoices().find((v) => /^zh/i.test(v.lang));
+        if (voice) u.voice = voice;
+        speechSynthesis.speak(u);
+      }
+      if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+
+      // Talking to the agent.
+      let agentReady = false;
+      let lastMotionError = null;
+      let agentError = "";
+      let busy = false;
+      let rec = null;
+      let serviceUp = false;
+      function renderCompose() {
+        const listening = !!rec || !!live;
+        const canTalk = serviceUp && !busy;
+        $("mic").disabled = !listening && !(canTalk && (agentReady || browserAsr));
+        $("send").disabled = !canTalk;
+        $("text").disabled = !canTalk;
+        $("mic").classList.toggle("live", listening);
+        $("mic").textContent = listening ? "■" : "🎙";
+        $("text").placeholder = !serviceUp ? "服务未运行"
+          : rec ? "在听…说完点 ■ 发送"
+          : live ? "在听…说完会自动发送"
+          : "说话或打字，让它做点什么";
+      }
+      async function send(text, wav) {
+        busy = true; renderCompose();
+        const mine = bubble("me", text || "🎙 …");
+        const waiting = bubble("bot thinking", "…");
+        try {
+          const form = new FormData();
+          form.append("text", text || "");
+          if (wav) form.append("audio", wav, "voice.wav");
+          const response = await fetch("/api/voice", { method: "POST", body: form });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.detail || "请求失败");
+          if (!text) mine.textContent = data.heard || "（没听清）";
+          if (data.error) {
+            waiting.className = "bubble note";
+            waiting.textContent = data.reply;
+          } else {
+            waiting.className = "bubble bot";
+            waiting.textContent = data.reply;
+            speak(data.reply);
+          }
+          if (data.command === "record") watchRecording();
+          if (data.command === "see_act") followSeeAct();
+        } catch (error) {
+          waiting.className = "bubble note";
+          waiting.textContent = "出错了，请再说一次。";
+        } finally {
+          busy = false; renderCompose(); refreshStatus();
+        }
+      }
+      $("compose").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const text = $("text").value.trim();
+        if (!text || busy) return;
+        $("text").value = "";
+        send(text, null);
+      });
+
+      // Microphone: click to start, click again to send (16 kHz mono WAV).
+      function toWav(chunks, inRate) {
+        const total = chunks.reduce((n, c) => n + c.length, 0);
+        const flat = new Float32Array(total);
+        let o = 0;
+        for (const c of chunks) { flat.set(c, o); o += c.length; }
+        const ratio = inRate / 16000;
+        const out = new Int16Array(Math.max(1, Math.floor(total / ratio)));
+        for (let i = 0; i < out.length; i += 1) {
+          const s = Math.max(-1, Math.min(1, flat[Math.floor(i * ratio)]));
+          out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        const buf = new ArrayBuffer(44 + out.length * 2);
+        const v = new DataView(buf);
+        const w = (off, s) => { for (let i = 0; i < s.length; i += 1) v.setUint8(off + i, s.charCodeAt(i)); };
+        w(0, "RIFF"); v.setUint32(4, 36 + out.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+        v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true);
+        v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, out.length * 2, true);
+        new Int16Array(buf, 44).set(out);
+        return new Blob([buf], { type: "audio/wav" });
+      }
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      let browserAsr = !!Recognition;
+      let live = null;
+      function listenInBrowser() {
+        const r = new Recognition();
+        r.lang = "zh-CN";
+        r.interimResults = true;
+        r.continuous = false;
+        let finalText = "";
+        let failed = false;
+        r.onresult = (e) => {
+          let interim = "";
+          for (let i = e.resultIndex; i < e.results.length; i += 1) {
+            if (e.results[i].isFinal) finalText += e.results[i][0].transcript;
+            else interim += e.results[i][0].transcript;
+          }
+          $("text").value = finalText + interim;
+        };
+        r.onerror = (e) => {
+          failed = true;
+          if (e.error === "network" || e.error === "service-not-allowed" || e.error === "language-not-supported") {
+            browserAsr = false;
+            note("浏览器自带的语音识别用不了，改用服务器识别（会慢一点）。再点一次 🎙。");
+          } else if (e.error === "not-allowed") {
+            note("打不开麦克风，请在浏览器里允许使用麦克风。");
+          }
+        };
+        r.onend = () => {
+          live = null;
+          renderCompose();
+          const said = ($("text").value || finalText).trim();
+          $("text").value = "";
+          if (!failed && said) send(said, null);
+        };
+        live = r;
+        r.start();
+        renderCompose();
+      }
+      $("mic").addEventListener("click", async () => {
+        if (live) { live.stop(); return; }
+        if (!rec && browserAsr) { listenInBrowser(); return; }
+        if (!rec) {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({
+              audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+            });
+            const ctx = new AudioContext();
+            const src = ctx.createMediaStreamSource(stream);
+            const node = ctx.createScriptProcessor(4096, 1, 1);
+            const mute = ctx.createGain();
+            mute.gain.value = 0;
+            const chunks = [];
+            node.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+            src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+            rec = { stream, ctx, node, chunks, started: performance.now() };
+          } catch {
+            note("打不开麦克风，请在浏览器里允许使用麦克风。");
+          }
+          renderCompose();
+          return;
+        }
+        const r = rec;
+        rec = null;
+        r.node.onaudioprocess = null;
+        r.stream.getTracks().forEach((t) => t.stop());
+        const rate = r.ctx.sampleRate;
+        await r.ctx.close();
+        renderCompose();
+        if (performance.now() - r.started < 500 || !r.chunks.length) { note("太短了，再说一次。"); return; }
+        send("", toWav(r.chunks, rate));
+      });
+
+      // A recording started by voice runs in the background; report it here.
+      let watchTimer = null;
+      function followSeeAct() {
+        const shown = new Set();
+        let started = false;
+        const timer = setInterval(async () => {
+          try {
+            const state = await (await fetch("/api/voice/state", { cache: "no-store" })).json();
+            const run = state.see_act;
+            if (!run) { clearInterval(timer); return; }
+            if (run.running) started = true;
+            for (const line of run.lines) {
+              if (shown.has(line.id)) continue;
+              shown.add(line.id);
+              if (line.kind === "step" || line.kind === "error") note(line.text);
+              else { bubble("bot", line.text); speak(line.text); }
+            }
+            if (!run.running && (started || run.lines.length)) clearInterval(timer);
+          } catch { clearInterval(timer); }
+        }, 600);
+      }
+      function watchRecording() {
+        if (watchTimer) return;
+        let shown = "";
+        const line = note("准备录制…");
+        watchTimer = setInterval(async () => {
+          try {
+            const state = await (await fetch("/api/skills/watch", { cache: "no-store" })).json();
+            const last = state.lines[state.lines.length - 1] || "";
+            if (state.running) {
+              if (last && last !== shown) { shown = last; line.textContent = last; }
+              return;
+            }
+            clearInterval(watchTimer);
+            watchTimer = null;
+            const result = state.result || last || "录制结束";
+            line.remove();
+            if (result.startsWith("录好了")) {
+              const text = `${result}\n可以说“播放”看看、“重录”，或者“存起来，叫××”。`;
+              bubble("bot", text);
+              speak(text);
+            } else {
+              bubble("bot", result);
+              speak(result);
+            }
+          } catch {}
+        }, 400);
+      }
+
+      note("点 🎙 说话，或者直接打字。比如：录一个新动作／做一下挥手／你都会什么。");
+      refreshStatus();
+      setInterval(refreshStatus, 2000);
+    </script>
+  </body>
+</html>
